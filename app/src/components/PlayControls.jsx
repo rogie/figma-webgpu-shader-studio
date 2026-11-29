@@ -6,7 +6,7 @@ const TIME_PRECISION = 1;
 
 function secondsFromHost(host) {
   const ms = Math.max(0, Number(host?.frame?.time) || 0);
-  return Number((ms / 1000).toFixed(TIME_PRECISION));
+  return ms / 1000;
 }
 
 function isEditingTime(wheel) {
@@ -87,10 +87,13 @@ function PlayControls({ running, onTogglePlay, onSeek, hostRef }) {
     if (!running) return undefined;
     const wheel = wheelRef.current;
     if (!wheel) return undefined;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     const sync = () => {
       if (pointerActiveRef.current || isEditingTime(wheel)) return;
-      const next = secondsFromHost(hostRef.current);
+      const seconds = secondsFromHost(hostRef.current);
+      // Whole steps repeat the tick pattern. Keep the fractional phase during playback.
+      const next = reducedMotion.matches ? Number(seconds.toFixed(TIME_PRECISION)) : seconds;
       if (Number(wheel.value) === next) return;
       wheel.spinTo(next, { animateHandle: false });
     };

@@ -39,7 +39,7 @@
     "@lezer/highlight": "^1.2.3",
     "@replit/codemirror-interact": "^6.3.1",
     "@rogieking/figui3": "^13.0.0",
-    "@rogieking/figui3-extended": "github:rogie/figui3-extended#1efed78304b1b1ce17847b6966659e42c450773b",
+    "@rogieking/figui3-extended": "github:rogie/figui3-extended#afbce36a66907bc0b0bf8c5c16f15275ea573b69",
     "@supabase/supabase-js": "^2.110.7",
     "@uiw/codemirror-theme-xcode": "^4.25.2",
     "@uiw/react-codemirror": "^4.23.7",

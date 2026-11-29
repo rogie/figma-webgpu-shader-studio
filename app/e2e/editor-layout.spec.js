@@ -127,10 +127,15 @@ test("composition preview and inspector share the shader editor layout", async (
   await expect(inspector).toHaveCSS("width", "276px");
   await page.setViewportSize({ width: 390, height: 740 });
   await expect(resizer).toBeHidden();
-  const previewBounds = await preview.boundingBox();
-  const inspectorBounds = await inspector.boundingBox();
-  expect(inspectorBounds.y).toBeGreaterThanOrEqual(previewBounds.y + previewBounds.height);
-  expect(inspectorBounds.width).toBe(previewBounds.width);
+  await expect.poll(() => preview.evaluate((element) => {
+    const previewBounds = element.getBoundingClientRect();
+    const inspectorBounds = element.parentElement.querySelector(":scope > .shader-properties-panel").getBoundingClientRect();
+    // Read both boxes together so a resize cannot land between measurements.
+    return {
+      inspectorBelowPreview: inspectorBounds.top >= previewBounds.bottom,
+      matchingWidths: inspectorBounds.width === previewBounds.width,
+    };
+  })).toEqual({ inspectorBelowPreview: true, matchingWidths: true });
 });
 
 test("standalone shader properties open at the shared inspector width", async ({ page }) => {
