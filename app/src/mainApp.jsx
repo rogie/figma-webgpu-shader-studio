@@ -15,32 +15,12 @@ import "./app.css";
 
 installCanvasHandlePopupGuard();
 
-const playground = import.meta.env.DEV
-  ? new URLSearchParams(window.location.search).get("playground")
-  : null;
-const showStreamingCodePlayground = playground === "streaming-code";
-const showChatComposerPlayground = playground === "chat-composer";
-const showToastPlayground = playground === "toasts";
-const showPastedTextPlayground = playground === "pasted-text";
-const showFillUploadPlayground = playground === "fill-upload";
-const showCanvasControlsPlayground = playground === "canvas-controls";
-const CanvasControlsPlayground = showCanvasControlsPlayground
-  ? lazy(() => import("./components/CanvasControlsPlayground.jsx"))
-  : null;
-const StreamingCodeBlockPlayground = showStreamingCodePlayground
-  ? lazy(() => import("./components/StreamingCodeBlockPlayground.jsx"))
-  : null;
-const ChatComposerPlayground = showChatComposerPlayground
-  ? lazy(() => import("./components/ChatComposerPlayground.jsx"))
-  : null;
-const ToastPlayground = showToastPlayground
-  ? lazy(() => import("./components/ToastPlayground.jsx"))
-  : null;
-const PastedTextPlayground = showPastedTextPlayground
-  ? lazy(() => import("./components/PastedTextPlayground.jsx"))
-  : null;
-const FillUploadPlayground = showFillUploadPlayground
-  ? lazy(() => import("./components/FillUploadPlayground.jsx"))
+const showPlayground = import.meta.env.DEV && (
+  /^\/playground\/?$/.test(window.location.pathname) ||
+  (window.location.pathname === "/" && new URLSearchParams(window.location.search).has("playground"))
+);
+const Playground = showPlayground
+  ? lazy(() => import("./components/Playground.jsx"))
   : null;
 const Agentation = import.meta.env.DEV
   ? lazy(() =>
@@ -51,29 +31,9 @@ const Agentation = import.meta.env.DEV
 createRoot(document.getElementById("root")).render(
   <StrictMode>
     <>
-      {showCanvasControlsPlayground ? (
+      {Playground ? (
         <Suspense fallback={null}>
-          <CanvasControlsPlayground />
-        </Suspense>
-      ) : showStreamingCodePlayground ? (
-        <Suspense fallback={null}>
-          <StreamingCodeBlockPlayground />
-        </Suspense>
-      ) : showChatComposerPlayground ? (
-        <Suspense fallback={null}>
-          <ChatComposerPlayground />
-        </Suspense>
-      ) : showToastPlayground ? (
-        <Suspense fallback={null}>
-          <ToastPlayground />
-        </Suspense>
-      ) : showPastedTextPlayground ? (
-        <Suspense fallback={null}>
-          <PastedTextPlayground />
-        </Suspense>
-      ) : showFillUploadPlayground ? (
-        <Suspense fallback={null}>
-          <FillUploadPlayground />
+          <Playground />
         </Suspense>
       ) : (
         <AuthProvider>

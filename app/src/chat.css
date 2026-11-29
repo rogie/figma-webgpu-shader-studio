@@ -22,6 +22,7 @@
     color: var(--figma-color-text);
     font-size: var(--body-medium-fontSize);
 
+    &.chat-messages,
     .chat-messages {
       flex: 1 1 0;
       min-height: 0;
@@ -33,7 +34,10 @@
       gap: var(--spacer-2);
       font-size: var(--body-large-fontSize);
       scrollbar-width: thin;
-      padding-bottom:0;
+    }
+
+    .chat-messages {
+      padding-bottom: 0;
     }
 
     .chat-empty {
@@ -100,7 +104,7 @@
       overflow-x: hidden;
       overflow-y: auto;
       color: var(--figma-color-text-danger, #c00);
-      font-size: var(--font-size-small, 12px);
+      font-size: var(--body-medium-fontSize);
       line-height: 1.35;
       white-space: pre-wrap;
       word-break: break-word;
@@ -114,11 +118,11 @@
       display: flex;
       flex-direction: column;
       gap: var(--spacer-2);
-      padding: 0;
+      padding: 0 var(--spacer-3) var(--spacer-3) var(--spacer-3);
 
-      fig-ai-prompt{
+      fig-ai-prompt {
         --fig-ai-prompt-margin-inline: 0px;
-        border: 0;
+        border: 1px solid var(--figma-color-border);
 
         &:has(> fig-input-text:focus-within) {
           outline-offset: calc(-1 * var(--figma-focus-outline-width));
@@ -168,6 +172,7 @@
       }
 
       fig-ai-context:has(+ fig-ai-prompt) {
+        --fig-ai-context-margin-inline: 0px;
         margin-bottom: calc(-1 * var(--spacer-4));
       }
     }
@@ -268,7 +273,7 @@
   justify-content: space-between;
   gap: var(--spacer-3);
 
-  h1 {
+  :is(h1, h2) {
     margin: 0 0 var(--spacer-1);
     font-size: 1rem;
     font-weight: var(--body-medium-strong-fontWeight);
@@ -327,24 +332,126 @@
   }
 }
 
+.playground-tabs {
+  width: min(100%, 80rem);
+  margin: 0 auto var(--spacer-3);
+}
+
+#root .playground-tab-panel > .streaming-code-playground {
+  height: auto;
+  padding: 0;
+  overflow: visible;
+}
+
+.agent-thread-grid,
+.agent-thread-stack-playground {
+  display: grid;
+  align-items: start;
+  width: min(100%, 80rem);
+  margin-inline: auto;
+}
+
+.agent-thread-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--spacer-3);
+}
+
+.agent-thread-stack-playground {
+  grid-template-columns: minmax(0, 1fr) 18rem;
+  gap: var(--spacer-2) var(--spacer-4);
+
+  > .agent-chat-threads {
+    grid-area: 1 / 1;
+  }
+
+  > .agent-thread-stack-panel {
+    grid-area: 1 / 2;
+    border: 1px solid var(--figma-color-border);
+    border-radius: var(--radius-medium);
+
+    > fig-header {
+      padding-inline-end: var(--spacer-3);
+    }
+
+    h2 {
+      margin: 0;
+      font-size: var(--body-medium-fontSize);
+    }
+
+    fig-property {
+      --fig-property-attribute-label-ratio: 1fr;
+      --fig-property-attribute-input-ratio: 1.2fr;
+    }
+
+    fig-switch[slot="input"] {
+      width: auto;
+      justify-self: end;
+      margin-inline-end: 0;
+    }
+  }
+
+  @media (max-width: 700px) {
+    grid-template-columns: minmax(0, 1fr);
+
+    > .agent-thread-stack-panel {
+      grid-area: 1 / 1;
+      width: min(100%, 320px);
+      justify-self: center;
+    }
+
+    > .agent-chat-threads {
+      grid-area: 2 / 1;
+    }
+  }
+}
+
+.agent-chat-threads > fig-ai-thread {
+  min-width: 0;
+  height: 36rem;
+  box-shadow: var(--figma-elevation-100);
+
+  > fig-header > h3 {
+    margin: 0;
+  }
+
+  > fig-content:focus-visible {
+    outline: var(--figma-focus-outline);
+    outline-offset: calc(-1 * var(--figma-focus-outline-width));
+  }
+}
+
+#root .agent-chat-threads[data-content-collapsed] > fig-ai-thread {
+  min-height: 0;
+  height: auto;
+
+  > fig-content[hidden] {
+    display: none !important;
+  }
+}
+
+.agent-thread-pagination {
+  flex: 0 0 auto;
+
+  [data-thread-page="previous"] > fig-icon {
+    transform: rotate(180deg);
+  }
+}
+
+.agent-chat-threads > [data-behind] .agent-thread-pagination {
+  display: none;
+}
+
 .chat-composer-playground-example {
   display: flex;
   min-height: 18rem;
   flex-direction: column;
+  border: 0;
 }
 
 .chat-composer-playground-stage {
   width: min(100%, 369px);
   margin: auto;
-  overflow: hidden;
-  background: var(--figma-color-bg);
-  border: 1px solid var(--figma-color-border);
-  border-radius: var(--radius-medium);
-  box-shadow: var(--figma-elevation-200);
-}
-
-.chat-composer-playground-stage .chat-composer {
-  padding-bottom: var(--spacer-3);
+  container: shader-chat / inline-size;
 }
 
 #root .pasted-text-playground-chat.shader-viewer-chat {
@@ -493,6 +600,10 @@
 
 #root fig-attachment fig-image {
   cursor: zoom-in;
+}
+
+.chat-model-chooser {
+  border-radius: var(--radius-full);
 }
 
 .chat-model-picker-trigger {

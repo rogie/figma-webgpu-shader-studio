@@ -166,10 +166,10 @@ export default function PastedTextPlayground() {
   }, []);
 
   return (
-    <main className="shader-viewer streaming-code-playground pasted-text-playground">
+    <div className="shader-viewer streaming-code-playground pasted-text-playground">
       <div className="streaming-code-playground-heading">
         <div>
-          <h1>Pasted text</h1>
+          <h2>Pasted text</h2>
           <p>
             Paste into the composer like chat. Code is pulled out as a
             PastedText attachment; remaining prose stays the user message.
@@ -330,6 +330,6 @@ export default function PastedTextPlayground() {
           </div>
         </section>
       )}
-    </main>
+    </div>
   );
 }

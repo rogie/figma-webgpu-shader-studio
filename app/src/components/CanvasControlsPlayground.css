@@ -1,17 +1,12 @@
-#root > .canvas-controls-playground {
-  flex: 1;
+.canvas-controls-playground {
   min-width: 0;
-  box-sizing: border-box;
-  overflow-y: auto;
-  padding: var(--spacer-5);
-  background: var(--bg-app);
   color: var(--figma-color-text);
 }
 
 .canvas-controls-playground-heading {
   margin-bottom: var(--spacer-5);
 
-  h1 {
+  h2 {
     margin: 0 0 var(--spacer-2);
     font-size: 1.5rem;
   }

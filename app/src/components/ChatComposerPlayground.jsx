@@ -1,416 +1,250 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import defaultInput from "../assets/default-input.png";
+import { fileToChatAttachment, providerSupportsChatVideo } from "../lib/chatAttachments.js";
+import {
+  CHAT_MODEL_GROUPS,
+  CHAT_MODELS,
+  DEFAULT_CHAT_MODEL,
+  findChatModel,
+  findSelectableChatModel,
+} from "../lib/chatModels.js";
+import {
+  openAIReasoningEfforts,
+  resolveOpenAIReasoningEffort,
+} from "../../../supabase/functions/chat/openaiModels.mjs";
+import ChatComposer from "./ChatComposer.jsx";
 import "../chat.css";
-import PlanReadyAction from "./PlanReadyAction.jsx";
-import SendIcon from "./SendIcon.jsx";
-import StopIcon from "./StopIcon.jsx";
 
-const MOCK_ATTACHMENTS = [
-  { name: "reference.png", src: defaultInput },
-  { name: "motion-reference.mp4" },
-  { name: "alternate-angle.png", src: defaultInput },
+const REFERENCE_IMAGE = { name: "reference.png", kind: "image", previewUrl: defaultInput };
+const MIXED_ATTACHMENTS = [
+  REFERENCE_IMAGE,
+  { name: "motion-reference.mp4", kind: "video" },
+  { name: "alternate-angle.png", kind: "image", previewUrl: defaultInput },
+];
+const GEMINI_MODEL = findChatModel("gemini");
+
+const EXAMPLES = [
+  { title: "Empty", description: "Ready for a new prompt." },
+  {
+    title: "Draft",
+    description: "Text ready to send. Open the picker to change model or effort.",
+    initialDraft: "Make the grain softer in the highlights.",
+    initialEffort: "high",
+  },
+  {
+    title: "Plan mode",
+    description: "The plan toggle is selected and the prompt invites a plan.",
+    initialMode: "plan",
+  },
+  {
+    title: "Waiting for a response",
+    description: "The prompt and model picker are disabled while the agent runs.",
+    initiallyWorking: true,
+  },
+  {
+    title: "One attachment",
+    description: "An image reference in the context tray above the prompt.",
+    initialDraft: "Match the texture in this reference.",
+    initialAttachments: [REFERENCE_IMAGE],
+  },
+  {
+    title: "Mixed attachments",
+    description: "Image and video references with Gemini selected.",
+    initialDraft: "Use these references for the motion and texture.",
+    initialAttachments: MIXED_ATTACHMENTS,
+    initialModel: GEMINI_MODEL,
+  },
+  {
+    title: "Writing a plan",
+    description: "Planning activity appears in the context tray.",
+    initialMode: "plan",
+    initiallyWorking: true,
+  },
+  {
+    title: "Writing a plan with attachments",
+    description: "References and planning activity share the context tray.",
+    initialMode: "plan",
+    initialAttachments: [REFERENCE_IMAGE],
+    initiallyWorking: true,
+  },
+  {
+    title: "API key required",
+    description: "Connect provider appears above the prompt.",
+    initiallyMissingKey: true,
+  },
+  {
+    title: "Request error",
+    description: "The request failed and the draft is ready to retry.",
+    initialDraft: "Try the request again.",
+    initialError: "The model request failed. Check your API key and try again.",
+  },
+  {
+    title: "New activity",
+    description: "View latest is available while scrolled away from a response.",
+    initialActivity: "Writing main.ts…",
+    initiallyWorking: true,
+  },
+  {
+    title: "Deferred apply",
+    description: "An edit is ready to apply after review.",
+    initiallyPendingApply: true,
+  },
+  {
+    title: "Plan ready",
+    description: "The plan can be built or dismissed.",
+    initialMode: "plan",
+    initiallyPendingPlan: true,
+  },
 ];
 
-/**
- * Mirrors FigUI3 Lab "AI composer" patterns from 8.5.0.
- *
- * Lab layout:
- *   [optional fig-ai-context]  ← attachments, status shimmer, or action-needed
- *   <fig-ai-prompt>            ← input + footer only
- *
- * @param {boolean} [props.context]
- *   When true, move attachments / status / action-needed into a sibling
- *   `fig-ai-context` above `fig-ai-prompt` (FigUI3 8.5.0 lab pattern).
- * @param {string} [props.status]
- *   Status copy rendered as `fig-shimmer` inside `fig-ai-context` (lab "Status").
- * @param {boolean} [props.pendingApply]
- *   A generated module the agent could not apply, offered with an Apply button.
- * @param {boolean} [props.pendingPlan]
- *   A completed plan offered with Build and Dismiss actions.
- */
-function Composer({
-  draft = "",
-  attachments = [],
-  working = false,
-  missingKey = false,
-  error = "",
-  latestActivity = "",
-  status = "",
-  pendingApply = false,
-  pendingPlan = false,
-  onDismissPlan,
-  context = false,
+function ComposerExample({
+  title,
+  description,
+  initialDraft = "",
+  initialAttachments = [],
+  initialModel = DEFAULT_CHAT_MODEL,
+  initialEffort,
+  initialMode = "agent",
+  initiallyWorking = false,
+  initiallyMissingKey = false,
+  initiallyPendingApply = false,
+  initiallyPendingPlan = false,
+  initialError = "",
+  initialActivity = "",
 }) {
-  const canSend =
-    !working && !missingKey && Boolean(draft.trim() || attachments.length);
+  const [draft, setDraft] = useState(initialDraft);
+  const [attachments, setAttachments] = useState(initialAttachments);
+  const [model, setModel] = useState(initialModel);
+  const [effortByModel, setEffortByModel] = useState(() => ({ [initialModel.id]: initialEffort }));
+  const [mode, setMode] = useState(initialMode);
+  const [streaming, setStreaming] = useState(initiallyWorking);
+  const [hasKey, setHasKey] = useState(!initiallyMissingKey);
+  const [pendingApply, setPendingApply] = useState(initiallyPendingApply);
+  const [pendingPlan, setPendingPlan] = useState(initiallyPendingPlan);
+  const [planBuilding, setPlanBuilding] = useState(false);
+  const [error, setError] = useState(initialError);
+  const [latestActivity, setLatestActivity] = useState(initialActivity);
+  const imageInputRef = useRef(null);
+  const pendingAttachmentsRef = useRef(null);
 
-  const attachmentRow = attachments.length ? (
-    <fig-attachments aria-label="Prompt attachments">
-      {attachments.map((attachment, index) => (
-        <fig-attachment
-          key={`${attachment.name}:${index}`}
-          src={attachment.src}
-          name={attachment.name}
-          value={String(index)}
-          disabled={working ? "" : undefined}
-          dangerouslySetInnerHTML={{ __html: "" }}
-        />
-      ))}
-    </fig-attachments>
-  ) : null;
+  const videoSupported = providerSupportsChatVideo(model.provider);
+  const canSend = hasKey && !streaming && Boolean(draft.trim() || attachments.length);
+  const contextActivity = latestActivity ||
+    (streaming && mode === "plan" && !planBuilding ? "Writing plan…" : "");
 
-  // App-specific "scrolled away from latest" row: shimmer status + View latest.
-  const activityRow = latestActivity ? (
-    <div className="chat-latest-activity">
-      <fig-shimmer>
-        <span>{latestActivity}</span>
-      </fig-shimmer>
-      <fig-button type="button" variant="secondary" size="small">
-        View latest
-      </fig-button>
-    </div>
-  ) : null;
+  useEffect(() => {
+    const list = pendingAttachmentsRef.current;
+    if (!list) return;
+    const removeAttachment = (event) => {
+      const index = Number(event.detail?.value);
+      if (!Number.isInteger(index)) return;
+      setAttachments((current) => current.filter((_, currentIndex) => currentIndex !== index));
+    };
+    list.addEventListener("remove", removeAttachment);
+    return () => list.removeEventListener("remove", removeAttachment);
+  }, [attachments.length]);
 
-  // Lab "Status" example: fig-shimmer inside fig-ai-context.
-  const statusRow = status ? (
-    <fig-shimmer>
-      <span>{status}</span>
-    </fig-shimmer>
-  ) : null;
+  const chooseModel = (value) => {
+    const next = findSelectableChatModel(CHAT_MODELS, value);
+    if (!next) return;
+    setModel(next);
+    setError("");
+    if (!providerSupportsChatVideo(next.provider)) {
+      setAttachments((current) => current.filter((attachment) => attachment.kind !== "video"));
+    }
+  };
 
-  // Lab "Action needed" example: hstack with copy + secondary button. The label
-  // fills the row so the button trails, matching the activity row.
-  const actionNeededRow =
-    context && missingKey ? (
-      <hstack className="chat-context-action">
-        <span>Connect provider</span>
-        <fig-button type="button" variant="secondary">
-          Add API keys
-        </fig-button>
-      </hstack>
-    ) : null;
+  const chooseAttachments = async (event) => {
+    const files = Array.from(event.target.files);
+    event.target.value = "";
+    try {
+      const next = await Promise.all(files.map((file) =>
+        fileToChatAttachment(file, videoSupported && file.type.startsWith("video/") ? "video" : "image")
+      ));
+      setAttachments((current) => [...current, ...next]);
+    } catch (error) {
+      setError(error.message);
+    }
+  };
 
-  // Deferred apply: the agent finished while another shader was open, so the
-  // module waits behind an Apply button instead of landing silently.
-  const pendingApplyRow =
-    context && pendingApply ? (
-      <hstack className="chat-context-action">
-        <span>Generated main.ts wasn't applied</span>
-        <fig-button type="button" variant="secondary">
-          Apply
-        </fig-button>
-      </hstack>
-    ) : null;
+  const send = () => {
+    if (!canSend) return;
+    setDraft("");
+    setAttachments([]);
+    setError("");
+    setStreaming(true);
+  };
 
-  const pendingPlanRow =
-    context && pendingPlan ? (
-      <PlanReadyAction onBuild={() => {}} onDismiss={onDismissPlan} />
-    ) : null;
+  const stop = () => {
+    setStreaming(false);
+    setPlanBuilding(false);
+    setLatestActivity("");
+  };
 
-  const contextChildren = [
-    attachmentRow,
-    statusRow,
-    actionNeededRow,
-    pendingApplyRow,
-    pendingPlanRow,
-    // App-specific "View latest" chip — not in FigUI3 lab, but useful to compare.
-    context ? activityRow : null,
-  ].filter(Boolean);
-
-  const useContext = context && contextChildren.length > 0;
-
-  return (
-    <div className="chat-footer">
-      {error && <p className="chat-error">{error}</p>}
-      <div className="chat-composer">
-        {useContext && (
-          <fig-ai-context aria-label="Prompt context">
-            {contextChildren}
-          </fig-ai-context>
-        )}
-        <fig-ai-prompt>
-          {!useContext && activityRow}
-          {!useContext && attachmentRow}
-          <fig-input-text
-            class="chat-input"
-            multiline=""
-            value={draft}
-            placeholder="Ask for changes..."
-            aria-label="Ask for changes"
-            disabled={working || missingKey ? "" : undefined}
-            dangerouslySetInnerHTML={{ __html: "" }}
-          />
-          <fig-footer>
-            <fig-tooltip class="chat-attach-button" text="Attach media">
-              <fig-button
-                type="button"
-                variant="ghost"
-                icon="true"
-                aria-label="Attach media"
-                disabled={working || missingKey ? "" : undefined}
-              >
-                <fig-icon name="add" />
-              </fig-button>
-            </fig-tooltip>
-            <fig-stack direction="horizontal">
-              {!context && missingKey ? (
-                <fig-button type="button" variant="secondary">
-                  Add API key
-                </fig-button>
-              ) : (
-                <fig-tooltip text="Model: GPT-5.2">
-                  <fig-select
-                    class="chat-model-select"
-                    variant="ghost"
-                    label="Model"
-                    position="top left"
-                    value="gpt-5.2"
-                    disabled={working ? "" : undefined}
-                  >
-                    <fig-select-options>
-                      <fig-separator label="OpenAI" />
-                      <fig-select-option value="gpt-5.2">GPT-5.2</fig-select-option>
-                    </fig-select-options>
-                  </fig-select>
-                </fig-tooltip>
-              )}
-              {working ? (
-                <fig-tooltip text="Stop">
-                  <fig-button
-                    type="button"
-                    variant="ghost"
-                    icon="true"
-                    aria-label="Stop"
-                  >
-                    <StopIcon />
-                  </fig-button>
-                </fig-tooltip>
-              ) : (
-                <fig-tooltip text="Send">
-                  <fig-button
-                    type="button"
-                    variant="primary"
-                    icon="true"
-                    pill=""
-                    aria-label="Send"
-                    disabled={canSend ? undefined : ""}
-                  >
-                    <SendIcon />
-                  </fig-button>
-                </fig-tooltip>
-              )}
-            </fig-stack>
-          </fig-footer>
-        </fig-ai-prompt>
-      </div>
-    </div>
-  );
-}
-
-function StateExample({ title, description, children }) {
   return (
     <article className="streaming-code-playground-example chat-composer-playground-example">
       <header>
         <h2>{title}</h2>
         <p>{description}</p>
       </header>
-      <div className="chat-composer-playground-stage">{children}</div>
+      <div className="chat-composer-playground-stage">
+        <ChatComposer
+          attachments={attachments}
+          pendingAttachmentsRef={pendingAttachmentsRef}
+          error={error}
+          pendingApply={pendingApply}
+          pendingPlan={pendingPlan}
+          planBuilding={planBuilding}
+          contextActivity={contextActivity}
+          onOpenSettings={() => setHasKey(true)}
+          applyPendingUpdate={() => setPendingApply(false)}
+          buildPendingPlan={() => {
+            setPlanBuilding(true);
+            setStreaming(true);
+          }}
+          dismissPendingPlan={() => setPendingPlan(false)}
+          onJumpToLatest={latestActivity ? () => setLatestActivity("") : undefined}
+          canSend={canSend}
+          draft={draft}
+          hasKey={hasKey}
+          imageInputRef={imageInputRef}
+          mode={mode}
+          model={model}
+          modelGroups={CHAT_MODEL_GROUPS}
+          effort={model.provider === "openai"
+            ? resolveOpenAIReasoningEffort(model.id, effortByModel[model.id])
+            : undefined}
+          effortOptions={openAIReasoningEfforts(model.provider === "openai" ? model.id : "")}
+          onAttachmentChosen={chooseAttachments}
+          onDictationError={setError}
+          onEffortChange={(effort) => setEffortByModel((current) => ({ ...current, [model.id]: effort }))}
+          onModelChange={chooseModel}
+          onSend={send}
+          onStop={stop}
+          setDraft={setDraft}
+          setMode={setMode}
+          streaming={streaming}
+          dictationScope={title}
+          videoSupported={videoSupported}
+        />
+      </div>
     </article>
-  );
-}
-
-function PendingPlanExample() {
-  const [visible, setVisible] = useState(true);
-  return (
-    <Composer
-      pendingPlan={visible}
-      onDismissPlan={() => setVisible(false)}
-      context
-    />
   );
 }
 
 export default function ChatComposerPlayground() {
   return (
-    <main className="shader-viewer streaming-code-playground chat-composer-playground">
+    <>
       <div className="streaming-code-playground-heading">
-        <div>
-          <h1>Chat composer</h1>
-          <p>
-            Current app states (attachments and activity still live inside
-            fig-ai-prompt).
-          </p>
-        </div>
+        <p>Try the composer with sample data. Sending a prompt or connecting a provider is simulated.</p>
       </div>
-
       <section className="shader-viewer-chat streaming-code-playground-panel">
         <div className="code-chat">
           <div className="streaming-code-playground-grid chat-composer-playground-grid">
-            <StateExample title="Empty" description="Ready for a new prompt.">
-              <Composer />
-            </StateExample>
-
-            <StateExample title="Draft" description="Text entered and ready to send.">
-              <Composer draft="Make the grain softer in the highlights." />
-            </StateExample>
-
-            <StateExample title="One attachment" description="A single image reference.">
-              <Composer
-                draft="Match the texture in this reference."
-                attachments={MOCK_ATTACHMENTS.slice(0, 1)}
-              />
-            </StateExample>
-
-            <StateExample
-              title="Multiple attachments"
-              description="Mixed media and wrapping attachment rows."
-            >
-              <Composer
-                draft="Use these references for the motion and texture."
-                attachments={MOCK_ATTACHMENTS}
-              />
-            </StateExample>
-
-            <StateExample title="Working" description="Prompt locked while the agent runs.">
-              <Composer
-                draft="Add a temporal trail with a two-second decay."
-                attachments={MOCK_ATTACHMENTS.slice(0, 1)}
-                working
-              />
-            </StateExample>
-
-            <StateExample title="API key required" description="Provider setup is unavailable.">
-              <Composer draft="Make the effect more subtle." missingKey />
-            </StateExample>
-
-            <StateExample title="Error" description="A provider or request error is shown.">
-              <Composer
-                draft="Try the request again."
-                error="The model request failed. Check your API key and try again."
-              />
-            </StateExample>
-
-            <StateExample
-              title="New activity"
-              description="The message list is scrolled away from the latest response."
-            >
-              <Composer latestActivity="Agent is writing code" />
-            </StateExample>
+            {EXAMPLES.map((example) => <ComposerExample key={example.title} {...example} />)}
           </div>
         </div>
       </section>
-
-      <div className="streaming-code-playground-heading">
-        <div>
-          <h1>fig-ai-context (FigUI3 8.5.0 lab)</h1>
-          <p>
-            Official FigUI3 Lab AI composer patterns: attachments, status, and
-            action-needed rows sit in a sibling fig-ai-context above
-            fig-ai-prompt. The prompt itself only holds the textarea and footer.
-          </p>
-        </div>
-      </div>
-
-      <section className="shader-viewer-chat streaming-code-playground-panel">
-        <div className="code-chat">
-          <div className="streaming-code-playground-grid chat-composer-playground-grid">
-            <StateExample
-              title="Attachments"
-              description="Lab: fig-attachments inside fig-ai-context, sibling above the prompt."
-            >
-              <Composer
-                draft="Match the texture in this reference."
-                attachments={MOCK_ATTACHMENTS.slice(0, 2)}
-                context
-              />
-            </StateExample>
-
-            <StateExample
-              title="Multiple attachments"
-              description="Wrapping attachment rows in the open context tray."
-            >
-              <Composer
-                draft="Use these references for the motion and texture."
-                attachments={MOCK_ATTACHMENTS}
-                context
-              />
-            </StateExample>
-
-            <StateExample
-              title="Status"
-              description='Lab: fig-shimmer status copy inside fig-ai-context ("Reviewing your selection…").'
-            >
-              <Composer
-                draft="Ask for changes..."
-                status="Reviewing your selection…"
-                context
-              />
-            </StateExample>
-
-            <StateExample
-              title="Action needed"
-              description="Lab: hstack with Connect provider + Add API keys in the context tray; model select stays in the footer."
-            >
-              <Composer draft="Make the effect more subtle." missingKey context />
-            </StateExample>
-
-            <StateExample
-              title="Attachments + status"
-              description="Lab stacking: attachments and shimmer share the context column gap."
-            >
-              <Composer
-                draft="Use these references for the motion and texture."
-                attachments={MOCK_ATTACHMENTS.slice(0, 2)}
-                status="Indexing references…"
-                context
-              />
-            </StateExample>
-
-            <StateExample
-              title="Working + attachments"
-              description="Context tray stays visible; prompt and attachments disable while the agent runs."
-            >
-              <Composer
-                draft="Add a temporal trail with a two-second decay."
-                attachments={MOCK_ATTACHMENTS.slice(0, 1)}
-                context
-                working
-              />
-            </StateExample>
-
-            <StateExample
-              title="In prompt (current)"
-              description="Current app layout for comparison: attachments still inside fig-ai-prompt."
-            >
-              <Composer
-                draft="Match the texture in this reference."
-                attachments={MOCK_ATTACHMENTS.slice(0, 1)}
-              />
-            </StateExample>
-
-            <StateExample
-              title="Activity chip in context"
-              description="App-specific status shimmer + View latest in the tray."
-            >
-              <Composer latestActivity="Agent is writing code" context />
-            </StateExample>
-
-            <StateExample
-              title="Deferred apply"
-              description="The agent finished while another shader was open, so the module waits behind an Apply button."
-            >
-              <Composer pendingApply context />
-            </StateExample>
-
-            <StateExample
-              title="Plan ready"
-              description="A completed plan can be built or dismissed without deleting it from chat history."
-            >
-              <PendingPlanExample />
-            </StateExample>
-          </div>
-        </div>
-      </section>
-    </main>
+    </>
   );
 }

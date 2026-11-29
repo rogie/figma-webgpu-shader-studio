@@ -78,10 +78,21 @@ test("effort follows the model, persists, and is sent in Plan and Agent requests
     return requests.at(-1);
   }
   async function chooseModel(label) {
+    const chooser = page.locator(".chat-model-chooser");
+    if (await chooser.count()) {
+      await chooser.getByRole("button", { name: "Model", exact: true }).click();
+      await chooser.getByRole("option", { name: label, exact: true }).click();
+      return;
+    }
     if (!(await popup.isVisible())) await picker.click();
     const openBounds = await picker.boundingBox();
     await model.click();
     await popup.getByRole("option", { name: label, exact: true }).click();
+    if (await chooser.count()) {
+      await expect(chooser).toContainText(label);
+      await expect(popup).toHaveCount(0);
+      return;
+    }
     await expect(model).toContainText(label);
     await expect(popup).toBeVisible();
     await expect(picker).toHaveAccessibleName("Select model/effort");
@@ -169,16 +180,17 @@ test("effort follows the model, persists, and is sent in Plan and Agent requests
   });
 
   await chooseModel("GPT-5.6 Turbo");
-  await expect(slider).toHaveAttribute("aria-valuetext", "Default");
-  await expect(slider).toBeDisabled();
-  await expect(picker).toBeEnabled();
+  const chooser = page.locator(".chat-model-chooser");
+  await expect(chooser.getByRole("button", { name: "Model", exact: true })).toBeEnabled();
+  await expect(chooser).not.toContainText("Default");
   await chooseModel("Grok 4.6");
-  await expect(slider).toBeDisabled();
-  await picker.click();
-  await expect(picker).toHaveAccessibleName("Model and effort: Grok 4.6, Default");
+  await expect(chooser).toContainText("Grok 4.6");
+  await expect(slider).toHaveCount(0);
   expect(await send("Non-OpenAI request")).not.toHaveProperty("reasoningEffort");
 
   await chooseModel("GPT-6.2 Astra");
+  await expect(picker).toHaveAccessibleName("Model and effort: GPT-6.2 Astra, Default");
+  await picker.click();
   await expect(slider).toBeEnabled();
   await expect(slider).toHaveAttribute("aria-valuetext", "Default");
   await chooseModel("GPT-6.2 Sol");
@@ -223,15 +235,12 @@ test("old Cursor settings fall back to a configured provider and keep shader cha
     });
   });
   await page.goto("/shader/dither");
-  const picker = page.locator(".chat-model-picker-trigger");
-  await expect(picker).toHaveAccessibleName(/Model and effort: Grok 4\.6/);
+  const picker = page.locator(".chat-model-chooser");
+  await expect(picker).toContainText("Grok 4.6");
   await expect(page.getByText("Existing shader discussion", { exact: true })).toBeVisible();
-  await picker.click();
-  const modelDialog = page.getByRole("dialog", { name: "Model and effort", exact: true });
-  await modelDialog.getByRole("button", { name: "Model", exact: true }).click();
-  await expect(modelDialog.getByRole("option", { name: "Grok 4.6", exact: true })).toBeVisible();
-  await expect(modelDialog.getByText(/Cursor|Composer 2\.5/)).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  await picker.getByRole("button", { name: "Model", exact: true }).click();
+  await expect(picker.getByRole("option", { name: "Grok 4.6", exact: true })).toBeVisible();
+  await expect(picker.getByText(/Cursor|Composer 2\.5/)).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();

@@ -234,10 +234,10 @@ export default function ToastPlayground() {
   };
 
   return (
-    <main className="shader-viewer streaming-code-playground toast-playground">
+    <div className="shader-viewer streaming-code-playground toast-playground">
       <div className="streaming-code-playground-heading">
         <div>
-          <h1>Toasts</h1>
+          <h2>Toasts</h2>
           <p>
             Every toast surface used in Shader Studio. Inline previews stay
             open for design; Fire live shows the real bottom-of-viewport toast.
@@ -301,6 +301,6 @@ export default function ToastPlayground() {
       >
         {liveState ? liveState.body(liveState.message) : null}
       </dialog>
-    </main>
+    </div>
   );
 }

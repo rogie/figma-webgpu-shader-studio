@@ -132,10 +132,10 @@ export default function FillUploadPlayground() {
   };
 
   return (
-    <main className="shader-viewer streaming-code-playground">
+    <div className="shader-viewer streaming-code-playground">
       <div className="streaming-code-playground-heading">
         <div>
-          <h1>Fill upload drag and drop</h1>
+          <h2>Fill upload drag and drop</h2>
           <p>
             Live interaction and every state in the composition fill upload
             flow.
@@ -175,6 +175,6 @@ export default function FillUploadPlayground() {
           </div>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

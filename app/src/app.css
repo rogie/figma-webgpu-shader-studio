@@ -214,13 +214,9 @@ dialog[is="fig-popup"].preview-settings-popup {
         display: none;
       }
 
-      .app-nav-account-module {
-        padding-inline: 0;
-
-        fig-button[fig-menu-trigger] {
-          flex: 0 0 100%;
-          width: 100%;
-        }
+      .app-nav-account-module fig-button[fig-menu-trigger] {
+        flex: 0 0 100%;
+        width: 100%;
       }
     }
   }
@@ -492,9 +488,10 @@ dialog[is="fig-popup"].preview-settings-popup {
           )
           0 0 / 1.33332rem 1.33332rem;
         --canvas-stage-color: #ffffff33;
+        --canvas-stage-radius: var(--viewer-radius);
         position: absolute;
         inset: 0;
-        border-radius: var(--viewer-radius);
+        border-radius: var(--canvas-stage-radius);
         min-width: 0;
         min-height: 0;
         display: grid;
@@ -522,7 +519,7 @@ dialog[is="fig-popup"].preview-settings-popup {
         }
 
         &.present-canvas-stage {
-          border-radius: 0;
+          --canvas-stage-radius: 0px;
         }
 
         /* Zoom/pan transform applies to the canvas only — controls stay unscaled. */
@@ -794,22 +791,23 @@ dialog[is="fig-popup"].preview-settings-popup {
             var(--canvas-stage-color) 50%,
             transparent
           );
-          border-radius: var(--radius-medium);
+          border-radius: inherit;
           backdrop-filter: blur(2px);
 
           .drop-overlay-border {
+            --drop-border-inset: 2px;
             position: absolute;
             inset: 0;
             overflow: visible;
             pointer-events: none;
 
             rect {
-              x: 1px;
-              y: 1px;
-              width: calc(100% - 2px);
-              height: calc(100% - 2px);
-              rx: calc(var(--radius-medium) + 2px);
-              ry: calc(var(--radius-medium) + 2px);
+              x: var(--drop-border-inset);
+              y: var(--drop-border-inset);
+              width: calc(100% - 2 * var(--drop-border-inset));
+              height: calc(100% - 2 * var(--drop-border-inset));
+              rx: max(0px, var(--canvas-stage-radius) - var(--drop-border-inset));
+              ry: max(0px, var(--canvas-stage-radius) - var(--drop-border-inset));
               fill: none;
               stroke: var(--figma-color-border-brand-strong);
               stroke-width: 2px;

@@ -74,14 +74,14 @@ function ControlExample({ example }) {
 
 export default function CanvasControlsPlayground() {
   return (
-    <main className="canvas-controls-playground">
+    <div className="canvas-controls-playground">
       <header className="canvas-controls-playground-heading">
-        <h1>Canvas controls</h1>
+        <h2>Canvas controls</h2>
         <p>All five canvas controls with their companion property inputs. Drag a handle or edit a field to see both update.</p>
       </header>
       <div className="canvas-controls-playground-grid">
         {EXAMPLES.map(example => <ControlExample key={example.type} example={example} />)}
       </div>
-    </main>
+    </div>
   );
 }

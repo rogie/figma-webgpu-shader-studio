@@ -1,0 +1,67 @@
+fig-object-stack {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--spacer-3);
+  width: min(100%, 80rem);
+  margin-inline: auto;
+}
+
+fig-object-stack:not([layout="grid"]) {
+  --stack-peek-near: var(--spacer-4);
+  --stack-peek-far: 6px;
+  --stack-count: 0;
+  isolation: isolate;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--stack-offset, 0px) auto;
+  width: min(100%, var(--fig-object-stack-width, 320px));
+  gap: 0;
+
+  & > [data-stack-item],
+  &::part(peek) {
+    --stack-layer: calc((var(--stack-count) - var(--stack-depth)) * 2);
+    grid-area: 2 / 1;
+  }
+
+  > [data-stack-item] {
+    position: relative;
+    inset: auto;
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-inline-size: 0;
+    margin: 0;
+    align-self: start;
+    transform-origin: top center;
+    z-index: var(--stack-layer);
+
+    &[data-stack-hidden]:not([data-stack-exiting]) {
+      display: none !important;
+    }
+
+    &[data-behind] {
+      opacity: max(0.35, 1 - var(--stack-depth) * var(--stack-fade-step));
+      transform: translateY(calc(-1 * var(--stack-offset))) scale(var(--stack-scale));
+      /* Keep the outside shadow while clipping overlapping content. */
+      clip-path: inset(-1rem -1rem max(0px, calc(100% - var(--stack-unscaled-peek))) -1rem);
+    }
+  }
+
+  &::part(peek) {
+    align-self: start;
+    justify-self: center;
+    z-index: calc(var(--stack-layer) + 1);
+    inline-size: calc(100% * var(--stack-scale));
+    block-size: calc(var(--stack-unscaled-peek) * var(--stack-scale));
+    transform: translateY(calc(-1 * var(--stack-offset)));
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-large);
+    background: transparent;
+    cursor: pointer;
+  }
+
+  &::part(peek):focus-visible {
+    outline: var(--figma-focus-outline);
+    outline-offset: calc(-1 * var(--figma-focus-outline-width));
+  }
+}

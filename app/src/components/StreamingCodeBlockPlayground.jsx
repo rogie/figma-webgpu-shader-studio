@@ -79,10 +79,10 @@ export default function StreamingCodeBlockPlayground() {
   };
 
   return (
-    <main className="shader-viewer streaming-code-playground">
+    <div className="shader-viewer streaming-code-playground">
       <div className="streaming-code-playground-heading">
         <div>
-          <h1>Streaming code block</h1>
+          <h2>Streaming code block</h2>
           <p>Mock states for designing the inline AI code response.</p>
         </div>
         <hstack>
@@ -165,6 +165,6 @@ export default function StreamingCodeBlockPlayground() {
           </div>
         </div>
       </section>
-    </main>
+    </div>
   );
 }

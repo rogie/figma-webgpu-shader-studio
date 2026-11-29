@@ -15,7 +15,65 @@ const EFFORT_LABELS = {
   max: "Max",
 };
 
-export default function ChatModelPicker({
+export default function ChatModelPicker(props) {
+  return props.efforts.length > 0
+    ? <ModelEffortPicker {...props} />
+    : <ModelChooser {...props} />;
+}
+
+function ModelChooser({ model, modelGroups, onModelChange, disabled }) {
+  const controlRef = useRef(null);
+
+  useEffect(() => {
+    const control = controlRef.current;
+    const readModel = (event) => {
+      if (event.target !== control) return;
+      const detail = event.detail;
+      const value = detail && typeof detail === "object" && "value" in detail
+        ? detail.value
+        : (detail ?? control.value);
+      onModelChange(value);
+    };
+    control.addEventListener("change", readModel);
+    return () => control.removeEventListener("change", readModel);
+  }, [onModelChange]);
+
+  return (
+    <fig-tooltip text="Model">
+      <fig-select
+        ref={controlRef}
+        class="chat-model-chooser"
+        variant="ghost"
+        pill=""
+        label="Model"
+        position="top left"
+        value={chatModelValue(model)}
+        disabled={disabled ? "" : undefined}
+      >
+        <ModelOptions modelGroups={modelGroups} />
+      </fig-select>
+    </fig-tooltip>
+  );
+}
+
+function ModelOptions({ modelGroups }) {
+  return (
+    <fig-select-options>
+      {modelGroups.map((group) => (
+        <Fragment key={group.label}>
+          <fig-separator label={group.label} />
+          {group.models.map((entry) => (
+            <fig-select-option key={chatModelValue(entry)} value={chatModelValue(entry)}>
+              {entry.label}
+            </fig-select-option>
+          ))}
+        </Fragment>
+      ))}
+    </fig-select-options>
+  );
+}
+
+function ModelEffortPicker({
   model,
   modelGroups,
   onModelChange,
@@ -152,18 +210,7 @@ export default function ChatModelPicker({
                 value={modelValue}
                 disabled={disabled ? "" : undefined}
               >
-                <fig-select-options>
-                  {modelGroups.map((group) => (
-                    <Fragment key={group.label}>
-                      <fig-separator label={group.label} />
-                      {group.models.map((entry) => (
-                        <fig-select-option key={chatModelValue(entry)} value={chatModelValue(entry)}>
-                          {entry.label}
-                        </fig-select-option>
-                      ))}
-                    </Fragment>
-                  ))}
-                </fig-select-options>
+                <ModelOptions modelGroups={modelGroups} />
               </fig-select>
             </fig-stack>
             <fig-property>

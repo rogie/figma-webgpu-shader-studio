@@ -13,7 +13,6 @@ import {
   chatApplyTargetStatus,
   extractAutoApplyModuleSource,
   extractModuleSource,
-  formatChatError,
   isPlanMode,
   splitAssistantContent,
 } from "../lib/chatApply.js";
@@ -51,7 +50,6 @@ import {
   loadLocalPlan,
   markLocalPlanBuilt,
   planBuildStorageKey,
-  planDocumentSubject,
   planRevision,
   removeLocalPlan,
   restoreChatPlan,
@@ -80,20 +78,9 @@ import {
   uploadShaderPlan,
 } from "../services/shaders.js";
 import { measurePerf, perfNow } from "../runtime/perf.js";
-import SendIcon from "./SendIcon.jsx";
-import StopIcon from "./StopIcon.jsx";
-import ChatDictationControls, { DictateIcon } from "./ChatDictationControls.jsx";
-import ChatModelPicker from "./ChatModelPicker.jsx";
-import UndoIcon from "./UndoIcon.jsx";
-import PastedText from "./PastedText.jsx";
-import UserAvatar from "./UserAvatar.jsx";
-import MarkdownProse from "./MarkdownProse.jsx";
-import PlanIcon from "./PlanIcon.jsx";
-import PlanMarkdownBlock from "./PlanMarkdownBlock.jsx";
-import PlanReadyAction from "./PlanReadyAction.jsx";
-import StreamingCodeBlock from "./StreamingCodeBlock.jsx";
+import ChatComposer from "./ChatComposer.jsx";
+import ChatMessage from "./ChatMessage.jsx";
 import { useOverflowFade } from "../hooks/useOverflowFade.js";
-import { useChatDictation } from "../hooks/useChatDictation.js";
 import "../chat.css";
 
 const MODEL_STORAGE_KEY = "shader-studio.chatModel";
@@ -101,28 +88,6 @@ const EFFORT_STORAGE_KEY = "shader-studio.chatEffortByModel";
 const MODE_STORAGE_KEY = "shader-studio.chatMode";
 const MAX_UNDO = 12;
 const MAX_AUTO_HEAL_ATTEMPTS = 2;
-const TOOLTIP_DELAY_MS = 500;
-
-function assistantPhaseLabel(message) {
-  switch (message?.phase) {
-    case "thinking":
-      return "Thinking…";
-    case "responding":
-      return "Responding…";
-    case "planning":
-      return "Writing plan…";
-    case "writing":
-      return "Writing module…";
-    case "validating":
-      return "Validating module…";
-    case "repairing":
-      return "Fixing syntax…";
-    case "applying":
-      return "Applying changes…";
-    default:
-      return "Waiting for provider…";
-  }
-}
 
 function loadSavedModel() {
   try {
@@ -192,260 +157,6 @@ function useStableEvent(handler) {
   handlerRef.current = handler;
   return useCallback((...args) => handlerRef.current(...args), []);
 }
-
-function insertDictation(draft, start, end, transcript) {
-  const before = draft.slice(0, start);
-  const after = draft.slice(end);
-  const leading = before && !/\s$|[(\[{]$/.test(before) && !/^[,.!?;:]/.test(transcript) ? " " : "";
-  const trailing = after && !/^[\s,.!?;:)\]}]/.test(after) ? " " : "";
-  return {
-    value: before + leading + transcript + trailing + after,
-    caret: start + leading.length + transcript.length,
-  };
-}
-
-const ChatComposer = memo(function ChatComposer({
-  canSend,
-  draft,
-  hasKey,
-  imageInputRef,
-  mode,
-  model,
-  modelGroups,
-  effort,
-  effortOptions,
-  onAttachmentChosen,
-  onDictationError,
-  onEffortChange,
-  onModelChange,
-  onPromptPaste,
-  onSend,
-  onStop,
-  setDraft,
-  setMode,
-  streaming,
-  dictationScope,
-  hidden,
-  videoSupported,
-}) {
-  const promptRef = useRef(null);
-  const inputRef = useRef(null);
-  const stopDictationButtonRef = useRef(null);
-  const dictationInsertion = useRef(null);
-  const dictationCaret = useRef(null);
-  const wasDictating = useRef(false);
-  const dictation = useChatDictation({
-    enabled: !hidden && !streaming,
-    scope: dictationScope,
-    onError: onDictationError,
-  });
-  const dictating = dictation.phase !== "idle";
-  const actionButtonRef = useRef(null);
-  const actionTooltipTimerRef = useRef(0);
-  const [showActionTooltip, setShowActionTooltip] = useState(false);
-  const hideActionTooltip = useCallback(() => {
-    window.clearTimeout(actionTooltipTimerRef.current);
-    actionTooltipTimerRef.current = 0;
-    setShowActionTooltip(false);
-  }, []);
-  const showActionTooltipDelayed = useCallback(() => {
-    if (!streaming) return;
-    window.clearTimeout(actionTooltipTimerRef.current);
-    actionTooltipTimerRef.current = window.setTimeout(() => {
-      actionTooltipTimerRef.current = 0;
-      setShowActionTooltip(true);
-    }, TOOLTIP_DELAY_MS);
-  }, [streaming]);
-
-  useEffect(() => {
-    if (!streaming) {
-      hideActionTooltip();
-      return;
-    }
-    if (actionButtonRef.current?.matches(":hover, :focus")) {
-      showActionTooltipDelayed();
-    }
-  }, [hideActionTooltip, showActionTooltipDelayed, streaming]);
-
-  useEffect(
-    () => () => window.clearTimeout(actionTooltipTimerRef.current),
-    [],
-  );
-
-  useEffect(() => {
-    const active = document.activeElement;
-    if (dictating && !wasDictating.current) stopDictationButtonRef.current?.focus();
-    if (!dictating && wasDictating.current) {
-      if (!hidden && !streaming && (active === document.body || promptRef.current?.contains(active))) {
-        const input = inputRef.current?.querySelector("textarea");
-        input?.focus();
-        if (dictationCaret.current !== null) {
-          input?.setSelectionRange(dictationCaret.current, dictationCaret.current);
-        }
-      }
-      dictationCaret.current = null;
-      dictationInsertion.current = null;
-    }
-    wasDictating.current = dictating;
-  }, [dictating, hidden, streaming]);
-
-  const startDictation = () => {
-    const input = inputRef.current?.querySelector("textarea");
-    const hasCaret = input && document.activeElement === input;
-    const start = hasCaret ? input.selectionStart : draft.length;
-    const end = hasCaret ? input.selectionEnd : draft.length;
-    dictationInsertion.current = { start, end };
-    dictation.start((text) => {
-      const insertion = insertDictation(draft, start, end, text);
-      dictationCaret.current = insertion.caret;
-      setDraft((current) =>
-        current === draft
-          ? insertion.value
-          : insertDictation(current, current.length, current.length, text).value
-      );
-    });
-  };
-
-  const onKeyDown = (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      if (!dictating && hasKey) onSend();
-    }
-  };
-  const insertion = dictationInsertion.current;
-  const inputValue = insertion && dictation.transcript
-    ? insertDictation(draft, insertion.start, insertion.end, dictation.transcript).value
-    : draft;
-
-  return (
-    <>
-      <fig-ai-prompt
-        ref={promptRef}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || !dictating) return;
-          event.preventDefault();
-          event.stopPropagation();
-          dictation.stop();
-        }}
-      >
-        <fig-input-text
-          ref={inputRef}
-          class="chat-input"
-          multiline=""
-          autoresize=""
-          value={inputValue}
-          placeholder={
-            mode === "plan"
-              ? "Describe what you want to plan…"
-              : "Ask for changes..."
-          }
-          aria-label="Ask for changes"
-          disabled={streaming ? "" : undefined}
-          readonly={dictating ? "" : undefined}
-          onInput={(event) => {
-            if (!dictating) setDraft(event.target.value);
-          }}
-          onKeyDown={onKeyDown}
-          onPaste={dictating || !hasKey ? undefined : onPromptPaste}
-          dangerouslySetInnerHTML={{ __html: "" }}
-        />
-        <fig-footer>
-          {dictating ? (
-            <ChatDictationControls dictation={dictation} stopButtonRef={stopDictationButtonRef} />
-          ) : (
-            <>
-              <fig-tooltip class="chat-attach-button" text="Attach media">
-                <fig-button
-                  type="button"
-                  variant="ghost"
-                  icon="true"
-                  aria-label="Attach media"
-                  disabled={streaming || !hasKey ? "" : undefined}
-                  onClick={() => imageInputRef.current?.click()}
-                >
-                  <fig-icon name="add" />
-                </fig-button>
-              </fig-tooltip>
-              <fig-stack direction="horizontal">
-                <fig-tooltip text="Plan mode">
-                  <fig-button
-                    type="toggle"
-                    variant="ghost"
-                    icon="true"
-                    selected={mode === "plan"}
-                    aria-label={
-                      mode === "plan" ? "Disable plan mode" : "Enable plan mode"
-                    }
-                    disabled={streaming ? "" : undefined}
-                    onClick={() =>
-                      setMode((current) =>
-                        current === "plan" ? "agent" : "plan"
-                      )
-                    }
-                  >
-                    <PlanIcon />
-                  </fig-button>
-                </fig-tooltip>
-                <ChatModelPicker
-                  model={model}
-                  modelGroups={modelGroups}
-                  onModelChange={onModelChange}
-                  efforts={effortOptions}
-                  effort={effort}
-                  onEffortChange={onEffortChange}
-                  disabled={streaming || hidden}
-                />
-                <fig-tooltip text={dictation.supported ? "Dictate" : "Dictation unavailable in this browser"}>
-                  <fig-button
-                    type="button"
-                    variant="ghost"
-                    icon=""
-                    pill=""
-                    aria-label="Dictate"
-                    disabled={streaming || !dictation.supported ? "" : undefined}
-                    onPointerDown={(event) => event.preventDefault()}
-                    onClick={startDictation}
-                  >
-                    <DictateIcon />
-                  </fig-button>
-                </fig-tooltip>
-                <fig-tooltip
-                  text={streaming ? "Stop" : "Send"}
-                  show={streaming && showActionTooltip ? "" : undefined}
-                >
-                  <fig-button
-                    ref={actionButtonRef}
-                    type="button"
-                    variant={streaming ? "ghost" : "primary"}
-                    icon="true"
-                    pill={streaming ? undefined : ""}
-                    aria-label={streaming ? "Stop" : "Send"}
-                    disabled={!streaming && !canSend ? "" : undefined}
-                    onClick={streaming ? onStop : onSend}
-                    onPointerEnter={showActionTooltipDelayed}
-                    onPointerLeave={hideActionTooltip}
-                    onFocus={showActionTooltipDelayed}
-                    onBlur={hideActionTooltip}
-                  >
-                    {streaming ? <StopIcon /> : <SendIcon />}
-                  </fig-button>
-                </fig-tooltip>
-              </fig-stack>
-            </>
-          )}
-        </fig-footer>
-      </fig-ai-prompt>
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept={videoSupported ? "image/*,video/*" : "image/*"}
-        multiple
-        hidden
-        onChange={onAttachmentChosen}
-      />
-    </>
-  );
-});
 
 const ChatPane = forwardRef(function ChatPane(
   {
@@ -1688,296 +1399,83 @@ const ChatPane = forwardRef(function ChatPane(
             )}
           </div>
         )}
-        {messages.map((message, index) => {
-          if (message.role === "user") {
-            const messageAttachments =
-              message.attachments ||
-              (message.attachment ? [message.attachment] : []);
-            const attachmentPreviews =
-              message.attachmentPreviews ||
-              (message.attachmentPreview ? [message.attachmentPreview] : []);
-            return (
-              <fig-chat-message key={index} from="user">
-                {message.content && (
-                  <div className="chat-prose chat-prose-plain">
-                    {message.content}
-                  </div>
-                )}
-                {(message.pastes || []).map((paste, pasteIndex) => (
-                  <PastedText
-                    key={`${paste.language}:${pasteIndex}`}
-                    text={paste.text}
-                    language={paste.language}
-                    label={paste.label}
-                    nested={paste.nested}
-                  />
-                ))}
-                {messageAttachments.length > 0 && (
-                  <fig-attachments aria-label="Message attachments">
-                    {messageAttachments.map((messageAttachment, attachmentIndex) => {
-                      const preview = attachmentPreviews[attachmentIndex];
-                      return (
-                        <fig-attachment
-                          key={`${messageAttachment.name}:${attachmentIndex}`}
-                          src={
-                            messageAttachment.kind === "image" && preview
-                              ? preview
-                              : undefined
-                          }
-                          name={messageAttachment.name || "Attachment"}
-                          value={String(attachmentIndex)}
-                          removable="false"
-                          data-kind={messageAttachment.kind}
-                          data-preview={preview || undefined}
-                          dangerouslySetInnerHTML={{ __html: "" }}
-                        />
-                      );
-                    })}
-                  </fig-attachments>
-                )}
-                <UserAvatar
-                  name={user ? userName : ANON_YOU_LABEL}
-                  tooltip={user ? userName : ANON_YOU_LABEL}
-                  src={userAvatarUrl}
-                  isYou
-                />
-              </fig-chat-message>
-            );
-          }
-          if (
-            isPlanMode(message.mode) &&
-            !message.planInterrupted &&
-            isPlanDocument(message.content, {
-              allowIncomplete: Boolean(message.pending),
-            })
-          ) {
-            const subject = planDocumentSubject(message.content);
-            return (
-              <fig-chat-message key={index} from="agent">
-                <PlanMarkdownBlock
-                  source={message.content}
-                  pending={Boolean(message.pending)}
-                  applied={Boolean(message.planApplied)}
-                />
-                {!message.pending && !message.planApplied && (
-                  <div className="chat-prose">
-                    {subject
-                      ? `The plan for ${subject} is complete.`
-                      : "The plan is complete."}{" "}
-                    Review it and hit Build plan when you’re ready, or tell me
-                    what you’d like changed.
-                  </div>
-                )}
-              </fig-chat-message>
-            );
-          }
-          if (isPlanMode(message.mode)) {
-            return (
-              <fig-chat-message key={index} from="agent">
-                {message.planInterrupted && <div className="chat-prose">Plan interrupted.</div>}
-                {message.content ? (
-                  <MarkdownProse className="chat-prose">
-                    {message.content}
-                  </MarkdownProse>
-                ) : (
-                  message.pending && (
-                    <fig-shimmer aria-label={assistantPhaseLabel(message)}>
-                      <span>{assistantPhaseLabel(message)}</span>
-                    </fig-shimmer>
-                  )
-                )}
-              </fig-chat-message>
-            );
-          }
-          const { prose, source, incomplete } = splitAssistantContent(
-            message.content
-          );
-          const applied = Boolean(
-            !incomplete &&
-            (message.applied ||
-              (!message.pending && source && source === sourceRef.current))
-          );
-          return (
-            <fig-chat-message
-              key={index}
-              from="agent"
-            >
-              {prose && (
-                <MarkdownProse className="chat-prose">{prose}</MarkdownProse>
-              )}
-              <StreamingCodeBlock
-                source={source}
-                pending={Boolean(message.pending)}
-                applied={applied}
-                incomplete={incomplete}
-              />
-              {(applied || (message.pending && !source)) && (
-                <div className="chat-code-note">
-                  {applied ? (
-                    <span>Updated module applied to editor.</span>
-                  ) : (
-                    <fig-shimmer aria-label={assistantPhaseLabel(message)}>
-                      <span>{assistantPhaseLabel(message)}</span>
-                    </fig-shimmer>
-                  )}
-                  {index === undoMessageIndex && applied && (
-                    <fig-tooltip text="Undo apply">
-                      <fig-button
-                        type="button"
-                        variant="ghost"
-                        icon="true"
-                        size="small"
-                        aria-label="Undo apply"
-                        onClick={undoLastApply}
-                      >
-                        <UndoIcon />
-                      </fig-button>
-                    </fig-tooltip>
-                  )}
-                </div>
-              )}
-            </fig-chat-message>
-          );
-        })}
+        {messages.map((message, index) => (
+          <ChatMessage
+            key={index}
+            message={message}
+            userName={user ? userName : ANON_YOU_LABEL}
+            userAvatarUrl={userAvatarUrl}
+            currentSource={sourceRef.current}
+            onUndoApply={index === undoMessageIndex ? undoLastApply : undefined}
+          />
+        ))}
       </div>
 
-      <div className="chat-footer">
-        {error && (
-          <p className="chat-error" title={error}>
-            {formatChatError(error, { provider: model.provider })}
-          </p>
+      <ChatComposer
+        attachments={attachments}
+        pendingAttachmentsRef={pendingAttachmentsRef}
+        error={error}
+        pendingApply={pendingApply}
+        pendingPlan={pendingPlan}
+        planBuilding={planBuilding}
+        contextActivity={contextActivity}
+        onOpenSettings={onOpenSettings}
+        applyPendingUpdate={applyPendingUpdate}
+        buildPendingPlan={buildPendingPlan}
+        dismissPendingPlan={dismissPendingPlan}
+        onJumpToLatest={latestActivity ? jumpToLatest : undefined}
+        canSend={canSend}
+        draft={draft}
+        hasKey={hasKey}
+        imageInputRef={imageInputRef}
+        mode={mode}
+        model={model}
+        modelGroups={modelGroups}
+        effort={reasoningEffort}
+        effortOptions={effortOptions}
+        onAttachmentChosen={handleAttachmentChosen}
+        onDictationError={setError}
+        onEffortChange={selectEffort}
+        onModelChange={selectModel}
+        onPromptPaste={handlePromptPaste}
+        onSend={handleSend}
+        onStop={stop}
+        setDraft={setDraft}
+        setMode={setMode}
+        streaming={streaming}
+        dictationScope={threadId}
+        hidden={hidden}
+        videoSupported={videoSupported}
+      >
+        {zoomedAttachment && (
+          <dialog
+            ref={attachmentZoomRef}
+            className="chat-attachment-zoom"
+            aria-label={zoomedAttachment.name || "Attachment"}
+            onClose={() => setZoomedAttachment(null)}
+            onClick={(event) => {
+              // Clicks land on the dialog itself only outside the media.
+              if (event.target === event.currentTarget) {
+                attachmentZoomRef.current?.close();
+              }
+            }}
+          >
+            {zoomedAttachment.kind === "video" ? (
+              <video
+                className="chat-attachment-zoom-media"
+                src={zoomedAttachment.previewUrl}
+                controls
+              />
+            ) : (
+              <img
+                className="chat-attachment-zoom-media"
+                src={zoomedAttachment.previewUrl}
+                alt={zoomedAttachment.name || "Attachment"}
+              />
+            )}
+          </dialog>
         )}
-        <div className="chat-composer">
-          {(attachments.length > 0 ||
-            !hasKey ||
-            pendingApply ||
-            pendingPlan ||
-            contextActivity) && (
-            <fig-ai-context key="context" aria-label="Prompt context">
-              {attachments.length > 0 && (
-                <fig-attachments ref={pendingAttachmentsRef}>
-                  {attachments.map((attachment, index) => (
-                    <fig-attachment
-                      key={`${attachment.name}:${attachment.size}:${index}`}
-                      src={
-                        attachment.kind === "image"
-                          ? attachment.previewUrl
-                          : undefined
-                      }
-                      name={attachment.name}
-                      value={String(index)}
-                      disabled={streaming ? "" : undefined}
-                      dangerouslySetInnerHTML={{ __html: "" }}
-                    />
-                  ))}
-                </fig-attachments>
-              )}
-              {!hasKey && (
-                <hstack className="chat-context-action">
-                  <span>Connect provider</span>
-                  <fig-button
-                    type="button"
-                    variant="secondary"
-                    onClick={onOpenSettings}
-                  >
-                    Add API key
-                  </fig-button>
-                </hstack>
-              )}
-              {pendingApply && (
-                <hstack className="chat-context-action">
-                  <span>Generated main.ts wasn't applied</span>
-                  <fig-button
-                    type="button"
-                    variant="secondary"
-                    onClick={applyPendingUpdate}
-                  >
-                    Apply
-                  </fig-button>
-                </hstack>
-              )}
-              {pendingPlan && !pendingApply && (
-                <PlanReadyAction
-                  buildDisabled={!hasKey || planBuilding}
-                  building={planBuilding}
-                  onBuild={buildPendingPlan}
-                  onDismiss={dismissPendingPlan}
-                />
-              )}
-              {contextActivity && (
-                <div className="chat-latest-activity" aria-live="polite">
-                  <fig-shimmer>
-                    <span>{contextActivity}</span>
-                  </fig-shimmer>
-                  {latestActivity && (
-                    <fig-button
-                      type="button"
-                      variant="secondary"
-                      size="small"
-                      onClick={jumpToLatest}
-                    >
-                      View latest
-                    </fig-button>
-                  )}
-                </div>
-              )}
-            </fig-ai-context>
-          )}
-          <ChatComposer
-            key="composer"
-            canSend={canSend}
-            draft={draft}
-            hasKey={hasKey}
-            imageInputRef={imageInputRef}
-            mode={mode}
-            model={model}
-            modelGroups={modelGroups}
-            effort={reasoningEffort}
-            effortOptions={effortOptions}
-            onAttachmentChosen={handleAttachmentChosen}
-            onDictationError={setError}
-            onEffortChange={selectEffort}
-            onModelChange={selectModel}
-            onPromptPaste={handlePromptPaste}
-            onSend={handleSend}
-            onStop={stop}
-            setDraft={setDraft}
-            setMode={setMode}
-            streaming={streaming}
-            dictationScope={threadId}
-            hidden={hidden}
-            videoSupported={videoSupported}
-          />
-          {zoomedAttachment && (
-            <dialog
-              ref={attachmentZoomRef}
-              className="chat-attachment-zoom"
-              aria-label={zoomedAttachment.name || "Attachment"}
-              onClose={() => setZoomedAttachment(null)}
-              onClick={(event) => {
-                // Clicks land on the dialog itself only outside the media.
-                if (event.target === event.currentTarget) {
-                  attachmentZoomRef.current?.close();
-                }
-              }}
-            >
-              {zoomedAttachment.kind === "video" ? (
-                <video
-                  className="chat-attachment-zoom-media"
-                  src={zoomedAttachment.previewUrl}
-                  controls
-                />
-              ) : (
-                <img
-                  className="chat-attachment-zoom-media"
-                  src={zoomedAttachment.previewUrl}
-                  alt={zoomedAttachment.name || "Attachment"}
-                />
-              )}
-            </dialog>
-          )}
-        </div>
-      </div>
+      </ChatComposer>
     </div>
   );
 });

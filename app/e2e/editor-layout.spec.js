@@ -404,10 +404,15 @@ test("dragging the library snaps to and from a thumbnail rail at 160px", async (
   const handle = page.getByRole("separator", { name: "Resize shader navigation" });
   const headers = nav.locator(".app-nav-headers");
   const fill = nav.locator('fig-choice[aria-label="Rail fill"]');
+  const accountFooter = page.locator(".app-nav-account-module");
   await expect(nav).toHaveCSS("width", "240px");
   await expect(nav.getByRole("heading", { name: "Shader studio", exact: true })).toBeVisible();
   await expect(fill).toBeHidden();
   await expect(page.getByRole("button", { name: /^(show|hide) library$/i })).toHaveCount(0);
+  const footerPadding = await accountFooter.evaluate((footer) => {
+    const style = getComputedStyle(footer);
+    return [style.paddingInlineStart, style.paddingInlineEnd];
+  });
 
   async function dragBy(delta) {
     const bounds = await handle.boundingBox();
@@ -430,7 +435,10 @@ test("dragging the library snaps to and from a thumbnail rail at 160px", async (
   await expect(fill.locator("fig-footer")).toBeHidden();
   await expect(page.locator(".app-nav-account")).toBeHidden();
   const settings = page.getByRole("button", { name: "Settings", exact: true });
-  await expect(settings).toHaveCSS("width", "64px");
+  await expect(accountFooter).toHaveCSS("padding-inline-start", footerPadding[0]);
+  await expect(accountFooter).toHaveCSS("padding-inline-end", footerPadding[1]);
+  const paddedWidth = 64 - footerPadding.map(parseFloat).reduce((left, right) => left + right);
+  await expect(settings).toHaveCSS("width", `${paddedWidth}px`);
   await expect(settings).toHaveCSS("justify-content", "center");
 
   await page.reload();
