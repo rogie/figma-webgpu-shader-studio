@@ -129,7 +129,6 @@
   .library-rail[data-thumbnail-only="true"] & {
     padding-block: var(--spacer-1);
 
-    .shader-list-header,
     fig-card > :is(fig-footer, .shader-list-item-status, .shader-list-item-actions) {
       display: none;
     }

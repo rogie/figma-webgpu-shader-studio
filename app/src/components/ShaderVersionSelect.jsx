@@ -195,13 +195,19 @@ export default function ShaderVersionSelect({
       clearPreview();
     };
 
+    const onPopupState = (event) => {
+      if (event.target === popup && event.detail.state === "closed") closePopup();
+    };
+
     content.addEventListener("pointerover", previewHoveredItem);
     content.addEventListener("pointerleave", restoreWhenLeavingList);
+    popup.addEventListener("fig-popup-lifecycle", onPopupState);
     return () => {
       content.removeEventListener("pointerover", previewHoveredItem);
       content.removeEventListener("pointerleave", restoreWhenLeavingList);
+      popup.removeEventListener("fig-popup-lifecycle", onPopupState);
     };
-  }, [clearPreview, open, previewVersion]);
+  }, [clearPreview, closePopup, open, previewVersion]);
 
   const getSelectTrigger = useCallback(() => {
     return selectRef.current?.shadowRoot?.querySelector(".fig-select-trigger");
@@ -332,6 +338,7 @@ export default function ShaderVersionSelect({
           is="fig-popup"
           ref={popupRef}
           class="shader-version-popup"
+          title="Version history"
           position="left"
           offset="var(--spacer-3) 0"
           popover="manual"
@@ -339,9 +346,6 @@ export default function ShaderVersionSelect({
           onClose={closePopup}
           onCancel={closePopup}
         >
-        <fig-header>
-          <h3>Version history</h3>
-        </fig-header>
         <fig-content>
           {pending && (
             <>
@@ -405,16 +409,19 @@ export default function ShaderVersionSelect({
               })}
             </Fragment>
           ))}
-          {versionsHasMore && (
+        </fig-content>
+        {versionsHasMore && (
+          <fig-footer borderless="">
             <fig-button
               variant="secondary"
+              full=""
               disabled={versionsLoading ? "" : undefined}
               onClick={() => onLoadMore?.()}
             >
               {versionsLoading ? "Loading…" : "Load older versions"}
             </fig-button>
-          )}
-        </fig-content>
+          </fig-footer>
+        )}
         </dialog>
       )}
     </>

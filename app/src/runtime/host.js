@@ -2295,7 +2295,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
   async setModule(
     { setup, render },
-    { isFill, isAnimated, usesMouse, supportsRenderScale, supportsAudio } = {}
+    {
+      isFill,
+      isAnimated,
+      usesMouse,
+      supportsRenderScale,
+      supportsAudio,
+      params = this.frame.params,
+    } = {}
   ) {
     this._playbackGeneration += 1;
     this._shaderCompilationErrorMessage = null;
@@ -2310,6 +2317,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (!this.usesMouse) this._resetMouse();
     this.supportsRenderScale = Boolean(supportsRenderScale);
     this.supportsAudio = Boolean(supportsAudio);
+    this.frame.params = params || {};
     this.frame.frame = 0;
     this.startTime = performance.now();
     this.lastTime = this.startTime;

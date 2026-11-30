@@ -168,6 +168,7 @@ dialog[is="fig-popup"].preview-settings-popup {
       flex: 0 1 auto;
       width: 100%;
       height: auto;
+      container: shader-library / inline-size;
       border: 0;
       border-radius: var(--viewer-radius);
       background: var(--figma-color-bg);
@@ -209,7 +210,6 @@ dialog[is="fig-popup"].preview-settings-popup {
     min-width: 0;
 
     &[data-thumbnail-only="true"] {
-      .app-nav-headers,
       .app-nav-account {
         display: none;
       }
@@ -217,6 +217,18 @@ dialog[is="fig-popup"].preview-settings-popup {
       .app-nav-account-module fig-button[fig-menu-trigger] {
         flex: 0 0 100%;
         width: 100%;
+      }
+
+      .app-nav-account-module .account-profile-button {
+        padding-inline: 0;
+
+        fig-avatar {
+          margin-right: 0;
+        }
+
+        fig-truncate {
+          display: none;
+        }
       }
     }
   }
@@ -272,6 +284,13 @@ dialog[is="fig-popup"].preview-settings-popup {
       flex-direction: column;
     }
 
+    @container shader-library (width < 160px) {
+      .app-nav-headers,
+      .shader-list-header {
+        display: none;
+      }
+    }
+
     fig-header.app-nav-library-filters,
     fig-header.app-nav-library-search {
       padding-inline: var(--spacer-2);
@@ -301,14 +320,18 @@ dialog[is="fig-popup"].preview-settings-popup {
     align-items: center;
     gap: var(--spacer-2);
     min-width: 0;
+  }
 
-    .account-profile-button {
-      min-width: 0;
-      padding-left: var(--spacer-1);
+  .app-nav-account-module .account-profile-button {
+    min-width: 0;
+    padding-left: var(--spacer-1);
 
-      fig-avatar {
-        margin-right: var(--spacer-2);
-      }
+    :is(fig-avatar, fig-truncate) {
+      pointer-events: none;
+    }
+
+    fig-avatar {
+      margin-right: var(--spacer-2);
     }
   }
 

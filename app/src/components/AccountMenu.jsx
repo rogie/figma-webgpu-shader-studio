@@ -389,77 +389,66 @@ export default function AccountMenu({
 
   return (
     <>
-      {layout === "bar" ? (
+      {layout === "bar" && !user && (
         <div className="app-nav-account">
-          {user ? (
-            <fig-button
-              class="account-profile-button"
-              type="button"
-              variant="ghost"
-              size="large"
-              onClick={onViewProfile}
-            >
-              <fig-avatar
-                slot="prepend"
-                class="account-avatar"
-                src={
-                  user.user_metadata?.avatar_url ||
-                  user.user_metadata?.picture ||
-                  ""
-                }
-                name={accountName}
-              />
-              <fig-truncate>{accountName}</fig-truncate>
-            </fig-button>
-          ) : (
-            <fig-button
-              type="button"
-              variant="ghost"
-              disabled={loading || !configured ? "" : undefined}
-              onClick={() => onOpenChange(true)}
-            >
-              Sign in
-            </fig-button>
-          )}
+          <fig-button
+            type="button"
+            variant="ghost"
+            disabled={loading || !configured ? "" : undefined}
+            onClick={() => onOpenChange(true)}
+          >
+            Sign in
+          </fig-button>
         </div>
-      ) : null}
+      )}
       <fig-menu ref={accountMenuRef} position={position}>
-        <fig-tooltip
-          text={
-            layout === "bar"
-              ? "Settings"
-              : user
-                ? user.email || "Account"
-                : "Settings"
-          }
-        >
+        {layout === "bar" && user ? (
           <fig-button
             ref={settingsAnchorRef}
-            class={showAccountAvatar ? "user-avatar-button" : undefined}
+            class="account-profile-button"
             fig-menu-trigger=""
+            type="button"
             variant="ghost"
-            size={layout === "rail" ? "large" : undefined}
-            icon="true"
-            aria-label={
-              layout === "bar" ? "Settings" : user ? "Account" : "Settings"
-            }
-            disabled={!user && loading ? "" : undefined}
+            size="large"
+            pill=""
+            aria-label={accountName}
           >
-            {showAccountAvatar ? (
-              <UserAvatar
-                src={
-                  user?.user_metadata?.avatar_url ||
-                  user?.user_metadata?.picture ||
-                  ""
-                }
-                name={accountName}
-                size={layout === "rail" ? "2rem" : undefined}
-              />
-            ) : (
-              <fig-icon name="settings" />
-            )}
+            <fig-avatar
+              slot="prepend"
+              class="account-avatar"
+              src={user.user_metadata?.avatar_url || user.user_metadata?.picture || ""}
+              name={accountName}
+            />
+            <fig-truncate>{accountName}</fig-truncate>
           </fig-button>
-        </fig-tooltip>
+        ) : (
+          <fig-tooltip text={user ? user.email || "Account" : "Settings"}>
+            <fig-button
+              ref={settingsAnchorRef}
+              class={showAccountAvatar ? "user-avatar-button" : undefined}
+              fig-menu-trigger=""
+              variant="ghost"
+              size={layout === "rail" ? "large" : undefined}
+              icon="true"
+              aria-label={user ? "Account" : "Settings"}
+              disabled={!user && loading ? "" : undefined}
+            >
+              {showAccountAvatar ? (
+                <UserAvatar
+                  src={
+                    user?.user_metadata?.avatar_url ||
+                    user?.user_metadata?.picture ||
+                    ""
+                  }
+                  name={accountName}
+                  size={layout === "rail" ? "2rem" : undefined}
+                />
+              ) : (
+                <fig-icon name="settings" />
+              )}
+            </fig-button>
+          </fig-tooltip>
+        )}
         {user ? (
           <>
             <fig-menu-item value="profile">View profile</fig-menu-item>

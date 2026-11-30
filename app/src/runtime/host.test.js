@@ -1161,6 +1161,31 @@ test("capture lock defers adaptive size and shader reset together", () => {
   assert.equal(resets, 1);
 });
 
+test("standalone shader setup and first render receive the revision's gradient params", async () => {
+  const host = makeHost();
+  host.frame.params = { fromPreviousRevision: true };
+  host.device = {
+    limits: { maxTextureDimension2D: 8192 },
+    pushErrorScope() {},
+    async popErrorScope() { return null; },
+  };
+  host.context = { getCurrentTexture() { return {}; } };
+  host._present = () => host.renderFn(host.device, host.frame);
+  const stops = [{ position: 0 }, { position: 1 }];
+  const seen = [];
+
+  const ok = await host.setModule(
+    {
+      setup(_device, frame) { seen.push(frame.params.ramp.stops); },
+      render(_device, frame) { seen.push(frame.params.ramp.stops); },
+    },
+    { params: { ramp: { stops } } },
+  );
+
+  assert.equal(ok, true);
+  assert.deepEqual(seen, [stops, stops]);
+});
+
 test("shader compilation diagnostics replace generic command buffer errors", async () => {
   const host = makeHost();
   let reportedError = null;

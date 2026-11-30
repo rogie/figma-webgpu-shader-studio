@@ -1988,20 +1988,21 @@ export default function App() {
     // Removing the last input fill is intentional. Do not let the legacy
     // single-fill alias recreate it from the stored input source.
     if (effectFillsRef.current.length === 0) return;
-    if (inputSource === "html") {
-      setEffectFill((current) =>
-        current?.type === "html" ? current : fillFromInputSource("html")
-      );
-      return;
-    }
     const paint = paintForInputSource(inputSource, {
       image: defaultInputUrl,
       vector: defaultVectorUrl,
       video: defaultVideoUrl,
     });
-    if (!paint) return;
     setEffectFill((current) => {
-      if (current?.type === "shader") return current;
+      // The legacy media source is independent of an authored paint fill.
+      // Keep the saved paint when restoring the editor's input source.
+      if (current?.paint?.type === "solid" || current?.paint?.type === "gradient") {
+        return current;
+      }
+      if (inputSource === "html") {
+        return current?.type === "html" ? current : fillFromInputSource("html");
+      }
+      if (!paint || current?.type === "shader") return current;
       // Webcam is represented as the graph's video type, but its paint must
       // remain webcam-specific so the saved device can be reacquired.
       if (current?.paint?.type === "webcam") return current;
@@ -3687,7 +3688,8 @@ export default function App() {
       const nextValues = mergeValues(loaded.props, preferred);
       const nextFeatures = inferFeatures(nextSource);
       setProps(loaded.props);
-      setRuntimeValues(nextValues);
+      valuesRef.current = nextValues;
+      setValues(nextValues);
       setError(null);
 
       const moduleCompileStartedAt = perfNow();
@@ -3695,6 +3697,7 @@ export default function App() {
         .setModule(
           { setup: loaded.setup, render: loaded.render },
           {
+            params: nextValues,
             isFill: detectKind(nextSource) === "fill",
             isAnimated:
               nextFeatures.isAnimated ||
@@ -8650,9 +8653,9 @@ export default function App() {
     versionPreviewSnapshotRef.current = null;
     versionPreviewRequestRef.current += 1;
     setVersionPreviewLoading(false);
-    compileGenerationRef.current += 1;
     clearVersionPreviewMedia();
     if (!restoreSnapshot) return;
+    compileGenerationRef.current += 1;
     compile(restoreSnapshot.source, { force: true });
     if (
       restoreSnapshot.kind === "effect" &&
@@ -8803,6 +8806,7 @@ export default function App() {
         const ok = await host.setModule(
           { setup: loaded.setup, render: loaded.render },
           {
+            params: nextValues,
             isFill: detectKind(target.source) === "fill",
             isAnimated: nextFeatures.isAnimated,
             usesMouse: nextFeatures.usesMouse,
@@ -8829,7 +8833,6 @@ export default function App() {
             return;
           }
         }
-        host.setParams(nextValues);
         host.setActive(true);
         if (playPreferenceRef.current && nextFeatures.isAnimated) {
           host.play();

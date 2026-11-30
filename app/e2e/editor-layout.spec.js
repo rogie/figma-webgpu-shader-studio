@@ -408,6 +408,7 @@ test("dragging the library snaps to and from a thumbnail rail at 160px", async (
   const nav = page.getByRole("navigation", { name: "Shader library" });
   const handle = page.getByRole("separator", { name: "Resize shader navigation" });
   const headers = nav.locator(".app-nav-headers");
+  const groupHeader = nav.locator(".shader-list-header").first();
   const fill = nav.locator('fig-choice[aria-label="Rail fill"]');
   const accountFooter = page.locator(".app-nav-account-module");
   await expect(nav).toHaveCSS("width", "240px");
@@ -431,11 +432,12 @@ test("dragging the library snaps to and from a thumbnail rail at 160px", async (
 
   await dragBy(-81);
   await expect(nav).toHaveCSS("width", "159px");
-  await expect(headers).toBeVisible();
+  await expect(headers).toBeHidden();
+  await expect(groupHeader).toBeHidden();
   await page.mouse.up();
   await expect(nav).toHaveCSS("width", "64px");
   await expect(headers).toBeHidden();
-  await expect(nav.locator(".shader-list-header").first()).toBeHidden();
+  await expect(groupHeader).toBeHidden();
   await expect(fill).toBeVisible();
   await expect(fill.locator("fig-footer")).toBeHidden();
   await expect(page.locator(".app-nav-account")).toBeHidden();
@@ -462,7 +464,8 @@ test("dragging the library snaps to and from a thumbnail rail at 160px", async (
   await expect(fillLabel).toBeHidden();
   await dragBy(96);
   await expect(nav).toHaveCSS("width", "160px");
-  await expect(headers).toBeHidden();
+  await expect(headers).toBeVisible();
+  await expect(groupHeader).toBeVisible();
   await expect(fillLabel).toBeVisible();
   await page.mouse.up();
   await expect(nav).toHaveCSS("width", "160px");
