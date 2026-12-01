@@ -16,6 +16,40 @@ function shaderEdit(source) {
   ].join("\n");
 }
 
+test("OpenAI allows long reasoning before the first token and on continuation, then detects stalled output", async ({ page }) => {
+  await page.route("**/chat-stream-test", route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await page.goto("/chat-stream-test");
+  await page.clock.install();
+  await page.evaluate(async () => {
+    const { streamChat } = await import("/src/services/chat.js");
+    const stream = new TransformStream();
+    const writer = stream.writable.getWriter();
+    window.sendChatEvent = event => writer.write(new TextEncoder().encode("data: " + JSON.stringify(event) + "\n\n"));
+    window.fetch = async () => new Response(stream.readable, { headers: { "content-type": "text/event-stream" } });
+    window.chatEvents = [];
+    window.chatFinished = (async () => {
+      for await (const event of streamChat({
+        provider: "openai", model: "gpt-6.2-sol", reasoningEffort: "xhigh", apiKey: "test-key",
+        messages: [{ role: "user", content: "Update the shader" }], source: "export function render() {}",
+      })) window.chatEvents.push(event);
+    })();
+  });
+  const send = event => page.evaluate(value => window.sendChatEvent(value), event);
+  await send({ type: "status", phase: "thinking" });
+  await page.clock.fastForward(155_000);
+  await send({ type: "delta", text: "Part one" });
+  await send({ type: "status", phase: "thinking" });
+  await page.clock.fastForward(155_000);
+  await send({ type: "delta", text: " and two" });
+  await page.clock.fastForward(61_000);
+  const events = await page.evaluate(async () => {
+    await window.chatFinished;
+    return window.chatEvents;
+  });
+  expect(events.filter(event => event.type === "delta").map(event => event.text).join("")).toBe("Part one and two");
+  expect(events.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("60 seconds") });
+});
+
 test("effort follows the model, persists, and is sent in Plan and Agent requests", async ({ page, baseURL }) => {
   const origin = new URL(baseURL).origin;
   const requests = [];
@@ -34,10 +68,17 @@ test("effort follows the model, persists, and is sent in Plan and Agent requests
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === origin) return route.continue();
-    if (url.pathname !== "/functions/v1/chat") return route.abort();
+    const openAIStream = url.href === origin + "/api/chat/openai";
+    if (url.origin === origin && !openAIStream) return route.continue();
+    if (!openAIStream && url.pathname !== "/functions/v1/chat") return route.abort();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const payload = request.postDataJSON();
+    expect(openAIStream).toBe(payload.provider === "openai" && !payload.action);
+    if (openAIStream) {
+      expect(request.headers()["x-user-api-key"]).toBe("test-key");
+      expect(request.headers()).not.toHaveProperty("authorization");
+      expect(request.headers()).not.toHaveProperty("apikey");
+    }
     if (payload.action === "list-models") {
       const ids = payload.provider === "grok"
         ? ["grok-4.6"]

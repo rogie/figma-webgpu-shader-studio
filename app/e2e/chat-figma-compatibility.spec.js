@@ -37,8 +37,9 @@ test("old shader chat uses the selected OpenAI model and only applies completed 
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === origin) return route.continue();
-    if (url.pathname !== "/functions/v1/chat") return route.abort();
+    const openAIStream = url.href === origin + "/api/chat/openai";
+    if (url.origin === origin && !openAIStream) return route.continue();
+    if (!openAIStream && url.pathname !== "/functions/v1/chat") return route.abort();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
 
     const payload = request.postDataJSON();

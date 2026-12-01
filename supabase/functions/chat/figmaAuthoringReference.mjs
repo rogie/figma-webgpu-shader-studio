@@ -10,7 +10,7 @@ const REQUIRED_SECTIONS = [
 async function readReference(fetcher, signal) {
   const response = await fetcher(FIGMA_AUTHORING_URL, {
     headers: { Accept: "text/plain" },
-    redirect: "error",
+    redirect: "manual",
     signal,
   });
   if (!response.ok || response.redirected ||

@@ -661,8 +661,8 @@ export default function AccountMenu({
 
           <fig-group name="AI API keys" collapsible="" open="">
             <p>
-              Keys stay on this device and are sent only to the chat proxy when
-              you message. They are never stored in Supabase.
+              Keys are saved on this device. Shader Studio forwards your key to
+              the provider when looking up models or sending a chat request.
             </p>
             <fig-field>
               <label>OpenAI</label>

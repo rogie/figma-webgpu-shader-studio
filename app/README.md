@@ -141,24 +141,28 @@ Shader Studio session.
 The Code pane’s **Chat** mode iterates on the open shader module using your own
 OpenAI, Anthropic, Gemini, or Grok API key.
 
-1. Open **Settings** and paste an OpenAI, Anthropic, Gemini, and/or Grok key. Keys are
-   stored only in `localStorage` on this device — never in Supabase.
-2. Deploy the Edge Function that proxies provider calls (needed for Anthropic
-   CORS and to keep the system prompt server-side):
+1. Open **Settings** and paste the keys for your providers. The browser saves
+   them in `localStorage` on this device and sends the selected key with each
+   request.
+2. Cloudflare Pages deploys `/api/chat/openai` with the site. This function
+   streams OpenAI completions and sends keep-alives while the model reasons.
+   Vite serves the same handler in development and preview. Model discovery
+   and the other providers use the Supabase chat function. Deploy it from
+   the repository root.
 
    ```bash
    supabase functions deploy chat
    ```
 
-   The function reads `x-user-api-key` from each request. No platform
-   provider secrets are required.
+   Both functions read `x-user-api-key` and forward the request to the
+   selected provider using that key.
 3. In Chat, pick an available model from the dropdown. The OpenAI shortlist
    includes GPT-6.2 Sol and Astra, GPT-6.1 Terra, and GPT-6 Luna. GPT-5.6 Turbo
    appears only if your API key lists that exact model. Shader edits apply after
    the response completes and the module passes the Figma compatibility check.
    Advice and incomplete responses stay in chat.
 
-The chat Edge Function refreshes the [official Figma MCP shader reference](https://github.com/figma/mcp-server-guide/blob/main/skills/figma-shaders/references/authoring.md)
+The shared chat handler refreshes the [official Figma MCP shader reference](https://github.com/figma/mcp-server-guide/blob/main/skills/figma-shaders/references/authoring.md)
 from Figma's repository. During an outage it uses a previously verified copy
 or the reviewed contract bundled with the app. The editor checks generated
 code against that reviewed contract before applying it. Review new documented
@@ -173,9 +177,9 @@ mouse-down support in the Figma target.
 Chat history is saved per shader in `localStorage`. Saved plans and old messages
 are context for the current guidance.
 
-Roll out changes to the server guidance with `supabase functions deploy chat`
-and publish the frontend for the matching editor checks. The Figma shader sync
-function does not handle chat.
+Roll out changes to the shared guidance with `supabase functions deploy chat`
+and a Cloudflare Pages deployment so both services and the editor use the same
+shader contract.
 
 Use the **Plan mode** toggle to request a Markdown implementation plan without
 changing the editor. Plan turns cannot apply or auto-repair code. The latest
@@ -186,8 +190,9 @@ users and unsaved drafts.
 You can attach an image (all providers) or video (Gemini only) via the **+**
 menu next to Send; media is sent as multimodal context for that turn (max 3 MB).
 
-Chat still needs `VITE_SUPABASE_URL` + publishable key so the browser can reach
-`/functions/v1/chat`. Sign-in is not required for chat.
+Set `VITE_SUPABASE_URL` and the publishable key for model discovery and the
+Supabase-backed providers. The optional static GitHub Pages build uses
+Supabase for all chat requests. Chat supports signed-out users.
 
 ## Figma shader library OAuth
 

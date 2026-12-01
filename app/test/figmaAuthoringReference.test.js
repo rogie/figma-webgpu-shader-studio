@@ -32,7 +32,7 @@ test("hashes the official reference and coalesces concurrent refreshes", async (
     fetcher: async (url, options) => {
       calls++;
       assert.equal(url, "https://raw.githubusercontent.com/figma/mcp-server-guide/main/skills/figma-shaders/references/authoring.md");
-      assert.equal(options.redirect, "error");
+      assert.equal(options.redirect, "manual");
       assert.deepEqual(options.headers, { Accept: "text/plain" });
       return referenceResponse(body);
     },
@@ -91,6 +91,7 @@ test("rejects HTML, a different response origin, and oversize streams", async ()
   });
   for (const response of [
     new Response(fixture, { headers: { "content-type": "text/html" } }),
+    Response.redirect("https://example.com/authoring.md", 307),
     redirected,
     referenceResponse(oversized),
   ]) {

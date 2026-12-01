@@ -24,8 +24,9 @@ test("a built plan stays built across windows and only completed revisions can b
   await context.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === origin) return route.continue();
-    if (url.pathname !== "/functions/v1/chat") return route.abort();
+    const openAIStream = url.href === origin + "/api/chat/openai";
+    if (url.origin === origin && !openAIStream) return route.continue();
+    if (!openAIStream && url.pathname !== "/functions/v1/chat") return route.abort();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const payload = request.postDataJSON();
     if (payload.action === "list-models") {
@@ -135,7 +136,8 @@ test("an owned fill remembers its built plan in a separate browser context", asy
     await browserContext.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin === origin) return route.continue();
+      const openAIStream = url.href === origin + "/api/chat/openai";
+      if (url.origin === origin && !openAIStream) return route.continue();
       const headers = {
         "access-control-allow-origin": "*",
         "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -178,7 +180,7 @@ test("an owned fill remembers its built plan in a separate browser context", asy
       if (url.pathname.includes("/shader-plans/") && url.pathname.endsWith("/plan.md")) {
         return route.fulfill({ headers, contentType: "text/markdown", body: original });
       }
-      if (url.pathname === "/functions/v1/chat") {
+      if (openAIStream || url.pathname === "/functions/v1/chat") {
         const payload = request.postDataJSON();
         if (payload.action === "list-models") return json({ models: [{ id: "gpt-6.2-sol" }] });
         const text = "<summary>Will update the fill.</summary>\n<description>Subtle tones fill the canvas.</description>\n" +

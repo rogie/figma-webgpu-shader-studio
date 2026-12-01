@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { installOpenAIChatRoute } from "./scripts/openai-chat-dev.mjs";
 
 const preserveFiguiRegistrations = {
   name: "preserve-figui-registrations",
@@ -23,7 +24,15 @@ export default defineConfig({
     process.env.GITHUB_PAGES === "true"
       ? "/figma-webgpu-shader-studio/"
       : "/",
-  plugins: [preserveFiguiRegistrations, react()],
+  plugins: [
+    preserveFiguiRegistrations,
+    react(),
+    {
+      name: "openai-chat",
+      configureServer: installOpenAIChatRoute,
+      configurePreviewServer: installOpenAIChatRoute,
+    },
+  ],
   // Keep custom element registrations out of the dependency optimizer.
   optimizeDeps: {
     exclude: [

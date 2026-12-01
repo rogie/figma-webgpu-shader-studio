@@ -66,6 +66,7 @@ import { getChatSkillContext } from "../lib/chatSkills.js";
 import { splitComposerPaste } from "../lib/pastedText.js";
 import { isSupabaseConfigured } from "../lib/supabase.js";
 import {
+  chatStreamUrl,
   listAvailableProviderModels,
   streamChat,
 } from "../services/chat.js";
@@ -283,6 +284,7 @@ const ChatPane = forwardRef(function ChatPane(
     [model.provider, keyVersion]
   );
   const hasKey = Boolean(apiKey);
+  const chatConfigured = Boolean(chatStreamUrl(model.provider));
   const effortOptions = openAIReasoningEfforts(model.provider === "openai" ? model.id : "");
   const reasoningEffort = model.provider === "openai"
     ? resolveOpenAIReasoningEffort(model.id, effortByModel[model.id])
@@ -366,6 +368,7 @@ const ChatPane = forwardRef(function ChatPane(
 
   useEffect(() => {
     setAvailableProviderModels({});
+    if (!isSupabaseConfigured) return;
     const controller = new AbortController();
     const providerKeys = [
       ["openai", openaiApiKey],
@@ -874,7 +877,7 @@ const ChatPane = forwardRef(function ChatPane(
     const requestMode = modeOverride ?? mode;
     const resetVersion = chatResetRef.current;
 
-    if (!isSupabaseConfigured) {
+    if (!chatConfigured) {
       setError("Supabase is not configured for the chat proxy.");
       return;
     }
@@ -1392,7 +1395,7 @@ const ChatPane = forwardRef(function ChatPane(
               and Figma shader authoring skills. History for this shader is
               saved on this device.
             </p>
-            {!isSupabaseConfigured && (
+            {!chatConfigured && (
               <p className="chat-error">
                 Chat proxy needs Supabase env vars configured.
               </p>
