@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useFigMenuChange } from "../hooks/useFigMenuChange.js";
-import { figmaShaderActionLabel } from "../lib/figmaShaderSync.js";
+import { figmaShaderActionLabel, figmaShaderKindLabel } from "../lib/figmaShaderSync.js";
 
 export default function ShaderActionsMenu({
   signedIn = false,
@@ -95,6 +95,11 @@ export default function ShaderActionsMenu({
                   kind: figmaKind,
                 })}
           </fig-menu-item>
+          {figmaLinked && !figmaPushBlocked && (
+            <fig-menu-item value="create-new-figma" disabled={figmaSyncing ? "" : undefined}>
+              Create new shader {figmaShaderKindLabel(figmaKind)}…
+            </fig-menu-item>
+          )}
         </>
       )}
     </fig-menu>

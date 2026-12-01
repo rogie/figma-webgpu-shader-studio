@@ -7,6 +7,7 @@ import {
   figmaShaderProgressMessage,
   figmaShaderSuccessMessage,
   figmaShaderUpdateMetadata,
+  isLinkedFigmaShaderUnavailable,
 } from "./figmaShaderSync.js";
 
 test("Figma menu and toast labels reflect kind and linkage", () => {
@@ -26,6 +27,37 @@ test("Figma menu and toast labels reflect kind and linkage", () => {
     figmaShaderSuccessMessage("update", "fill"),
     "Shader fill updated in Figma"
   );
+});
+
+test("replacement is offered only after Figma also fails to find the linked shader", async () => {
+  const id = "shader-1";
+  const toolError = (tool, message, shaderId = id) => Object.assign(new Error(message), {
+    code: "figma_mcp_tool_error",
+    details: { tool, id: shaderId },
+  });
+  const accessError = toolError("update_shader", [
+    "Looks like you don't have edit access to this file. The file owner can share it with you and make you an editor.",
+    "Figma Debug UUID: example",
+  ].join("\n"));
+  const unavailable = "This shader or generative plugin doesn't exist, or you don't have access to it.";
+
+  assert.equal(await isLinkedFigmaShaderUnavailable(accessError, id, async (requestedId) => {
+    assert.equal(requestedId, id);
+    throw toolError("get_shader", unavailable);
+  }), true);
+  assert.equal(await isLinkedFigmaShaderUnavailable(accessError, id, async () => ({ id })), false);
+  assert.equal(await isLinkedFigmaShaderUnavailable(accessError, id, async () => {
+    throw toolError("get_shader", "Rate limit exceeded");
+  }), false);
+  assert.equal(await isLinkedFigmaShaderUnavailable(accessError, id, async () => {
+    throw toolError("get_shader", unavailable, "other-shader");
+  }), false);
+  let lookedUp = false;
+  const buildError = toolError("update_shader", "The shader build failed: invalid WGSL");
+  assert.equal(await isLinkedFigmaShaderUnavailable(buildError, id, async () => {
+    lookedUp = true;
+  }), false);
+  assert.equal(lookedUp, false);
 });
 
 test("create persists the scaffold link before deploying source", async () => {

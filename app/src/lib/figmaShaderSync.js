@@ -20,6 +20,26 @@ export function figmaShaderSuccessMessage(operation, kind) {
   } in Figma`;
 }
 
+function shaderToolErrorStartsWith(error, tool, id, message) {
+  return error?.code === "figma_mcp_tool_error" &&
+    error.details?.tool === tool && error.details.id === id &&
+    typeof error.message === "string" && error.message.startsWith(message);
+}
+
+export async function isLinkedFigmaShaderUnavailable(error, id, get) {
+  if (!shaderToolErrorStartsWith(error, "update_shader", id,
+    "Looks like you don't have edit access to this file.")) return false;
+
+  try {
+    await get(id);
+    return false;
+  } catch (lookupError) {
+    // Figma gives the same lookup response for deleted and inaccessible shaders.
+    return shaderToolErrorStartsWith(lookupError, "get_shader", id,
+      "This shader or generative plugin doesn't exist, or you don't have access to it.");
+  }
+}
+
 export function figmaShaderDescription(snapshot) {
   const description =
     typeof snapshot?.description === "string"

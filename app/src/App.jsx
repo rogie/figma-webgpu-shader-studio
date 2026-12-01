@@ -177,6 +177,7 @@ import {
   figmaShaderSuccessMessage,
   figmaShaderUpdateMetadata,
   figmaShaderVersionNotes,
+  isLinkedFigmaShaderUnavailable,
 } from "./lib/figmaShaderSync.js";
 import { buildStandaloneEmbedCode } from "./lib/embedCode.js";
 import {
@@ -10829,49 +10830,6 @@ export default function App() {
     [currentShader, isOwner, presetId, setCurrentShader]
   );
 
-  const runFigmaUpdate = useCallback(
-    async (snapshot, link, operation) => {
-      setFigmaSyncing(true);
-      setFigmaSyncToast({
-        phase: "syncing",
-        message: figmaShaderProgressMessage(operation, snapshot.kind),
-      });
-      try {
-        const pkg = buildFigmaShaderPackage(snapshot.source, snapshot.name);
-        const metadata = figmaShaderUpdateMetadata({
-          ...snapshot,
-          mainTs: pkg.mainTs,
-          features: pkg.features,
-        });
-        const result = await updateFigmaShader({
-          id: link.figma_shader_id,
-          kind: snapshot.kind,
-          mainTs: pkg.mainTs,
-          metadata,
-          commitMessage: `${
-            operation === "create" ? "Create" : "Update"
-          } ${snapshot.name} from Shader Studio`,
-          ...figmaShaderVersionNotes({ ...snapshot, mainTs: pkg.mainTs }, metadata, operation),
-        });
-        await persistCurrentFigmaLink({
-          ...link,
-          figma_shader_version:
-            result.version || link.figma_shader_version || null,
-        });
-        setFigmaSyncToast({
-          phase: "done",
-          message: figmaShaderSuccessMessage(operation, snapshot.kind),
-        });
-      } catch (syncError) {
-        setFigmaSyncToast(null);
-        showNotice(syncError.message || String(syncError), { error: true });
-      } finally {
-        setFigmaSyncing(false);
-      }
-    },
-    [persistCurrentFigmaLink, showNotice]
-  );
-
   const createShaderInFigma = useCallback(
     async (snapshot, planKey) => {
       setFigmaSyncing(true);
@@ -10907,7 +10865,61 @@ export default function App() {
     [persistCurrentFigmaLink, showNotice]
   );
 
-  const beginFigmaSync = useCallback(async () => {
+  const chooseFigmaCreatePlan = useCallback(async (snapshot, replacementReason) => {
+    const plans = await listFigmaPlans();
+    if (!plans.length) {
+      throw new Error("No writable Figma team or organization is available.");
+    }
+    const preferred = preferredFigmaPlan(plans);
+    if (preferred && !replacementReason) {
+      await createShaderInFigma(snapshot, preferred.key);
+      return;
+    }
+    setFigmaPlans(plans);
+    setFigmaPlanKey(preferred?.key || plans[0].key);
+    setPendingFigmaCreate({ snapshot, replacementReason });
+  }, [createShaderInFigma]);
+
+  const runFigmaUpdate = useCallback(async (snapshot, link) => {
+    setFigmaSyncToast({
+      phase: "syncing",
+      message: figmaShaderProgressMessage("update", snapshot.kind),
+    });
+    const pkg = buildFigmaShaderPackage(snapshot.source, snapshot.name);
+    const metadata = figmaShaderUpdateMetadata({
+      ...snapshot,
+      mainTs: pkg.mainTs,
+      features: pkg.features,
+    });
+    let result;
+    try {
+      result = await updateFigmaShader({
+        id: link.figma_shader_id,
+        kind: snapshot.kind,
+        mainTs: pkg.mainTs,
+        metadata,
+        commitMessage: `Update ${snapshot.name} from Shader Studio`,
+        ...figmaShaderVersionNotes({ ...snapshot, mainTs: pkg.mainTs }, metadata, "update"),
+      });
+    } catch (error) {
+      if (!(await isLinkedFigmaShaderUnavailable(error, link.figma_shader_id, getFigmaShader))) {
+        throw error;
+      }
+      setFigmaSyncToast(null);
+      await chooseFigmaCreatePlan(snapshot, "unavailable");
+      return;
+    }
+    await persistCurrentFigmaLink({
+      ...link,
+      figma_shader_version: result.version || link.figma_shader_version || null,
+    });
+    setFigmaSyncToast({
+      phase: "done",
+      message: figmaShaderSuccessMessage("update", snapshot.kind),
+    });
+  }, [chooseFigmaCreatePlan, persistCurrentFigmaLink]);
+
+  const beginFigmaSync = useCallback(async (createNew = false) => {
     if (figmaSyncing || sessionKind === COMPOSITION_KIND) return;
     const audioInputs = hasAudioInput(
       sessionKind === COMPOSITION_KIND
@@ -10932,30 +10944,23 @@ export default function App() {
           ? "fill"
           : "effect",
     };
-    if (activeFigmaLink.figma_shader_id) {
-      await runFigmaUpdate(snapshot, activeFigmaLink, "update");
-      return;
-    }
+    setFigmaSyncing(true);
     try {
-      const plans = await listFigmaPlans();
-      if (!plans.length) {
-        throw new Error("No writable Figma team or organization is available.");
+      if (activeFigmaLink.figma_shader_id && !createNew) {
+        await runFigmaUpdate(snapshot, activeFigmaLink);
+      } else {
+        await chooseFigmaCreatePlan(snapshot, activeFigmaLink.figma_shader_id ? "manual" : undefined);
       }
-      const preferred = preferredFigmaPlan(plans);
-      if (preferred) {
-        await createShaderInFigma(snapshot, preferred.key);
-        return;
-      }
-      setFigmaPlans(plans);
-      setFigmaPlanKey(plans[0].key);
-      setPendingFigmaCreate(snapshot);
-    } catch (planError) {
-      showNotice(planError.message || String(planError), { error: true });
+    } catch (error) {
+      setFigmaSyncToast(null);
+      showNotice(error.message || String(error), { error: true });
+    } finally {
+      setFigmaSyncing(false);
     }
   }, [
     activeFigmaLink,
     captureDocumentSnapshot,
-    createShaderInFigma,
+    chooseFigmaCreatePlan,
     figmaSyncing,
     runFigmaUpdate,
     sessionKind,
@@ -10965,7 +10970,7 @@ export default function App() {
   ]);
 
   const confirmFigmaPlan = useCallback(() => {
-    const snapshot = pendingFigmaCreate;
+    const snapshot = pendingFigmaCreate?.snapshot;
     const selected = figmaPlans.find((plan) => plan.key === figmaPlanKey);
     if (!snapshot || !selected) return;
     setPreferredFigmaPlanKey(selected.key);
@@ -11001,6 +11006,8 @@ export default function App() {
       exportFiles();
     } else if (value === "sync-figma") {
       beginFigmaSync();
+    } else if (value === "create-new-figma") {
+      beginFigmaSync(true);
     }
   }, [
     beginFigmaSync,
@@ -12005,6 +12012,7 @@ export default function App() {
         plans={figmaPlans}
         value={figmaPlanKey}
         loading={figmaSyncing}
+        replacementReason={pendingFigmaCreate?.replacementReason}
         onChange={setFigmaPlanKey}
         onCancel={() => setPendingFigmaCreate(null)}
         onConfirm={confirmFigmaPlan}
