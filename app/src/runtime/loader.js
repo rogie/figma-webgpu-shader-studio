@@ -28,6 +28,10 @@ const FORBIDDEN_GLOBALS = [
   "Worker",
   "importScripts",
 ];
+const hiddenGlobalValues = FORBIDDEN_GLOBALS.map(() => undefined);
+const moduleFactories = new Map();
+const MAX_CACHED_FACTORIES = 16;
+const MAX_CACHED_SOURCE_LENGTH = 256 * 1024;
 
 // Anything imported other than `figma:shaders` / `figma:react` "silently
 // proxies and produces dead behavior" per the spec. Return a self-referential
@@ -67,14 +71,13 @@ function makeRequire(recordProps) {
   };
 }
 
-/**
- * Compile and evaluate a Figma shader module source string.
- * @param {string} source raw `.ts` module text
- * @returns {{ Effect: Function, setup: Function, render: Function, props: object }}
- * @throws on transpile or evaluation error (message surfaced to the editor)
- */
-export function loadModule(source) {
-  const startedAt = perfNow();
+function shaderFactory(source) {
+  if (moduleFactories.has(source)) {
+    const factory = moduleFactories.get(source);
+    moduleFactories.delete(source);
+    moduleFactories.set(source, factory);
+    return factory;
+  }
   let code;
   try {
     code = transform(source, {
@@ -84,12 +87,6 @@ export function loadModule(source) {
   } catch (err) {
     throw new Error("Compile error: " + (err && err.message ? err.message : String(err)));
   }
-
-  let captured = null;
-  const require = makeRequire((p) => {
-    captured = p;
-  });
-  const module = { exports: {} };
 
   let factory;
   try {
@@ -103,9 +100,33 @@ export function loadModule(source) {
   } catch (err) {
     throw new Error("Syntax error: " + (err && err.message ? err.message : String(err)));
   }
+  if (source.length <= MAX_CACHED_SOURCE_LENGTH) {
+    if (moduleFactories.size === MAX_CACHED_FACTORIES) {
+      moduleFactories.delete(moduleFactories.keys().next().value);
+    }
+    moduleFactories.set(source, factory);
+  }
+  return factory;
+}
+
+/**
+ * Compile and evaluate a Figma shader module source string.
+ * @param {string} source raw `.ts` module text
+ * @returns {{ Effect: Function, setup: Function, render: Function, props: object }}
+ * @throws on transpile or evaluation error (message surfaced to the editor)
+ */
+export function loadModule(source) {
+  const startedAt = perfNow();
+  const factory = shaderFactory(source);
+  // Each evaluation gets fresh module variables and property defaults.
+  let captured = null;
+  const require = makeRequire((props) => {
+    captured = props;
+  });
+  const module = { exports: {} };
 
   try {
-    factory(require, module.exports, module, ...FORBIDDEN_GLOBALS.map(() => undefined));
+    factory(require, module.exports, module, ...hiddenGlobalValues);
   } catch (err) {
     throw new Error("Module error: " + (err && err.message ? err.message : String(err)));
   }

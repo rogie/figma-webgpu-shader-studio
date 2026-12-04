@@ -16,7 +16,6 @@ import {
   isPlanMode,
   splitAssistantContent,
 } from "../lib/chatApply.js";
-import { validateChatModuleSource } from "../lib/chatValidation.js";
 import { ANON_YOU_LABEL } from "../lib/shaderLibrary.js";
 import {
   attachmentMeta,
@@ -35,7 +34,7 @@ import {
 import {
   openAIReasoningEfforts,
   resolveOpenAIReasoningEffort,
-} from "../../../supabase/functions/chat/openaiModels.mjs";
+} from "../../../payload-pilot/src/chat/openaiModels.mjs";
 import {
   CHAT_THREAD_TRANSFER_EVENT,
   loadChatThreads,
@@ -64,7 +63,6 @@ import {
 import { toApiMessages } from "../lib/chatPayload.js";
 import { getChatSkillContext } from "../lib/chatSkills.js";
 import { splitComposerPaste } from "../lib/pastedText.js";
-import { isSupabaseConfigured } from "../lib/supabase.js";
 import {
   chatStreamUrl,
   listAvailableProviderModels,
@@ -89,6 +87,7 @@ const EFFORT_STORAGE_KEY = "shader-studio.chatEffortByModel";
 const MODE_STORAGE_KEY = "shader-studio.chatMode";
 const MAX_UNDO = 12;
 const MAX_AUTO_HEAL_ATTEMPTS = 2;
+const loadChatValidation = () => import("../lib/chatValidation.js");
 
 function loadSavedModel() {
   try {
@@ -368,7 +367,6 @@ const ChatPane = forwardRef(function ChatPane(
 
   useEffect(() => {
     setAvailableProviderModels({});
-    if (!isSupabaseConfigured) return;
     const controller = new AbortController();
     const providerKeys = [
       ["openai", openaiApiKey],
@@ -748,25 +746,32 @@ const ChatPane = forwardRef(function ChatPane(
 
   const applyPendingUpdate = async () => {
     if (!pendingApply) return;
-    const check = validateChatModuleSource(pendingApply.source, kind);
-    if (!check.ok) {
-      setError(check.reason);
-      return;
-    }
+    const baseline = sourceRef.current;
+    const resetVersion = chatResetRef.current;
     const planId = pendingApply.message.buildPlanId;
     const planMessage = planId && messages.find((message) => message.planId === planId);
-    const revision = pendingApply.message.buildPlanRevision ||
-      (planMessage ? await planRevision(planMessage.content) : undefined);
-    const baseline = sourceRef.current;
+    const stillCurrent = () => activeThreadIdRef.current === threadId &&
+      chatResetRef.current === resetVersion && sourceRef.current === baseline;
+    let revision;
     let claim;
     try {
+      const { validateChatModuleSource } = await loadChatValidation();
+      if (!stillCurrent()) return;
+      const check = validateChatModuleSource(pendingApply.source, kind);
+      if (!check.ok) {
+        setError(check.reason);
+        return;
+      }
+      revision = pendingApply.message.buildPlanRevision ||
+        (planMessage ? await planRevision(planMessage.content) : undefined);
+      if (!stillCurrent()) return;
       claim = await acquirePlan(planId, revision);
     } catch (claimError) {
-      setError(claimError.message || String(claimError));
+      if (stillCurrent()) setError(claimError.message || String(claimError));
       return;
     }
     if (!claim.proceed) return;
-    if (activeThreadIdRef.current !== threadId || sourceRef.current !== baseline) {
+    if (!stillCurrent()) {
       await releasePlan(claim.receipt);
       return;
     }
@@ -878,7 +883,7 @@ const ChatPane = forwardRef(function ChatPane(
     const resetVersion = chatResetRef.current;
 
     if (!chatConfigured) {
-      setError("Supabase is not configured for the chat proxy.");
+      setError("The selected chat provider is unavailable.");
       return;
     }
     if (!hasKey) {
@@ -965,6 +970,7 @@ const ChatPane = forwardRef(function ChatPane(
 
     const controller = new AbortController();
     abortRef.current = controller;
+    if (!isPlanMode(requestMode)) void loadChatValidation().catch(() => {});
 
     const historyUserMessage = requestTextOverride
       ? { ...userMessage, content: requestTextOverride }
@@ -1085,7 +1091,7 @@ const ChatPane = forwardRef(function ChatPane(
       return moduleSource;
     };
 
-    const autoHealSyntaxError = async (initialSource, initialReason) => {
+    const autoHealSyntaxError = async (initialSource, initialReason, validateChatModuleSource) => {
       let brokenSource = initialSource;
       let reason = initialReason;
       let repairHistory = [
@@ -1281,7 +1287,9 @@ const ChatPane = forwardRef(function ChatPane(
           aborted: controller.signal.aborted,
         });
         const validationStartedAt = perfNow();
-        const check = candidate ? validateChatModuleSource(candidate, kind) : null;
+        const { validateChatModuleSource } = candidate ? await loadChatValidation() : {};
+        if (activeRequestRef.current?.controller !== controller) return;
+        const check = candidate && !controller.signal.aborted ? validateChatModuleSource(candidate, kind) : null;
         if (candidate) measurePerf("chat.validateModule", validationStartedAt);
         const appliedSource = check?.ok ? tryApplyModule(candidate) : null;
         const applied = Boolean(appliedSource);
@@ -1309,7 +1317,7 @@ const ChatPane = forwardRef(function ChatPane(
         ) {
           if (!check.ok && check.autoHealable) {
             onNotice?.("Syntax error detected. Repairing code…");
-            const healed = await autoHealSyntaxError(candidate, check.reason);
+            const healed = await autoHealSyntaxError(candidate, check.reason, validateChatModuleSource);
             if (controller.signal.aborted) return;
             if (healed === "applied") {
               onNotice?.("Syntax error fixed automatically.");
@@ -1397,7 +1405,7 @@ const ChatPane = forwardRef(function ChatPane(
             </p>
             {!chatConfigured && (
               <p className="chat-error">
-                Chat proxy needs Supabase env vars configured.
+                This chat provider is unavailable.
               </p>
             )}
           </div>

@@ -31,11 +31,10 @@ export function previewPixelRatioForMode(
   return 2;
 }
 
-export function readPreviewPixelRatioMode(
-  storage = typeof localStorage === "undefined" ? null : localStorage
-) {
+export function readPreviewPixelRatioMode(storage) {
   try {
-    return storage?.getItem(PREVIEW_PIXEL_RATIO_STORAGE_KEY) === "1x"
+    const preferences = storage === undefined ? globalThis.localStorage : storage;
+    return preferences?.getItem(PREVIEW_PIXEL_RATIO_STORAGE_KEY) === "1x"
       ? "1x"
       : "2x";
   } catch {
@@ -43,13 +42,11 @@ export function readPreviewPixelRatioMode(
   }
 }
 
-export function writePreviewPixelRatioMode(
-  mode,
-  storage = typeof localStorage === "undefined" ? null : localStorage
-) {
+export function writePreviewPixelRatioMode(mode, storage) {
   const normalized = mode === "1x" ? "1x" : "2x";
   try {
-    storage?.setItem(PREVIEW_PIXEL_RATIO_STORAGE_KEY, normalized);
+    const preferences = storage === undefined ? globalThis.localStorage : storage;
+    preferences?.setItem(PREVIEW_PIXEL_RATIO_STORAGE_KEY, normalized);
   } catch {
     // Rendering should continue when storage is unavailable.
   }

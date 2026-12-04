@@ -20,12 +20,21 @@ test("keeps only the shader-focused model shortlist", () => {
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-6-astra",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
     "claude-fable-5",
     "claude-opus-5",
     "claude-sonnet-5",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
-    "gemini-3.5-flash",
     "gemini-3.1-pro-preview",
+    "grok-4.7",
     "grok-4.6",
     "grok-4.5",
     "grok-4.3",
@@ -63,7 +72,7 @@ test("falls back to the curated groups when discovery is unavailable", () => {
 test("filters Anthropic and Gemini without affecting undiscovered providers", () => {
   const groups = groupsForAvailableProviderModels({
     anthropic: ["claude-sonnet-5"],
-    gemini: [{ id: "gemini-3.5-flash" }],
+    gemini: [{ id: "gemini-4-hydrogen" }],
   });
   const models = groups.flatMap((group) => group.models);
 
@@ -73,7 +82,7 @@ test("filters Anthropic and Gemini without affecting undiscovered providers", ()
   );
   assert.deepEqual(
     models.filter((model) => model.provider === "gemini").map((model) => model.id),
-    ["gemini-3.5-flash"]
+    ["gemini-4-hydrogen"]
   );
   assert.ok(models.some((model) => model.provider === "openai"));
   assert.ok(models.some((model) => model.provider === "grok"));
@@ -88,6 +97,17 @@ test("reconciles an unavailable saved model to the first available option", () =
   );
 
   assert.equal(next.id, "gpt-5.6-terra");
+});
+
+test("uses another model on the selected provider when discovery excludes the saved model", () => {
+  const available = { grok: ["grok-4.6"] };
+  const next = reconcileAvailableChatModel(
+    { provider: "grok", id: "grok-4.7" },
+    groupsForAvailableProviderModels(available),
+    available,
+  );
+  assert.equal(next.id, "grok-4.6");
+  assert.equal(next.provider, "grok");
 });
 
 test("ignores the retired provider catalog and falls back from a saved Cursor model", () => {

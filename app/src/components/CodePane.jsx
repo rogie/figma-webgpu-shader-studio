@@ -5,7 +5,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { xcodeDark, xcodeLight } from "@uiw/codemirror-theme-xcode";
 import interact from "@replit/codemirror-interact";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { figmaShaderLanguage } from "../lib/codeLanguage.js";
 import { codeSearch } from "./CodeSearchPanel.js";
 
@@ -15,6 +15,7 @@ const baseExtensions = [
   lintGutter(),
   codeSearch,
 ];
+const basicSetup = { lineNumbers: true, foldGutter: true, highlightActiveLine: true };
 
 const numericDragExtension = interact({
   rules: [
@@ -39,7 +40,7 @@ function errorLocation(error) {
   };
 }
 
-export default function CodePane({
+function CodePane({
   source,
   onSourceChange,
   theme,
@@ -130,11 +131,7 @@ export default function CodePane({
           }}
           onChange={readOnly ? undefined : onSourceChange}
           editable={!readOnly}
-          basicSetup={{
-            lineNumbers: true,
-            foldGutter: true,
-            highlightActiveLine: true,
-          }}
+          basicSetup={basicSetup}
         />
       </div>
       {error && (
@@ -180,3 +177,5 @@ export default function CodePane({
     </div>
   );
 }
+
+export default memo(CodePane);

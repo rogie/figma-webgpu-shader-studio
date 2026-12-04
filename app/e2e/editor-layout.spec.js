@@ -55,7 +55,7 @@ test("code and AI chat share a row beneath the preview on wide editors", async (
   await page.getByRole("button", { name: "Expand code", exact: true }).click();
   await page.getByRole("button", { name: "Expand AI chat", exact: true }).click();
   await page.setViewportSize({ width: 1000, height: 1000 });
-  await expect(chatDivider).toBeVisible();
+  await expect(chatDivider).toHaveAttribute("aria-orientation", "horizontal");
   const stackedCode = await code.boundingBox();
   expect((await chat.boundingBox()).y).toBeGreaterThan(stackedCode.y + stackedCode.height);
 });
@@ -501,40 +501,4 @@ test("a library drag can finish after the resize handle loses pointer capture", 
 
   await expect(nav).toHaveCSS("width", "208px");
   await expect(nav.locator(".app-nav-headers")).toBeVisible();
-});
-
-test("preview settings keeps canvas controls interactive in an anchored popup", async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("figma-shader-studio:canvas-color", "#FFFFFF80");
-  });
-  await page.goto("/shader/dither");
-
-  const trigger = page.getByRole("button", { name: "Preview settings", exact: true });
-  const popup = page.getByRole("dialog", { name: "Preview settings", exact: true });
-  await trigger.click();
-  await expect(popup).toBeVisible();
-  await expect(popup).toHaveCSS("width", "240px");
-  for (const row of await popup.locator("fig-property").all()) {
-    await expect(row).toHaveAttribute("ratio", "1:2");
-  }
-
-  const handles = popup.getByRole("switch", { name: "Handles", exact: true });
-  await expect(handles).toBeChecked();
-  await handles.click();
-  await expect(handles).not.toBeChecked();
-
-  const color = popup.getByRole("textbox", { name: "Canvas color hex color" });
-  const opacity = popup.getByRole("spinbutton", { name: "Canvas color opacity" });
-  await expect(opacity).toHaveValue("50%");
-  await color.fill("12AB34");
-  await opacity.fill("25");
-  await opacity.press("Tab");
-  await expect.poll(() => page.evaluate(() =>
-    localStorage.getItem("figma-shader-studio:canvas-color"),
-  )).toBe("#12AB3440");
-
-  await trigger.click();
-  await expect(popup).toBeHidden();
-  await trigger.click();
-  await expect(handles).not.toBeChecked();
 });

@@ -629,6 +629,10 @@
   .chat-model-picker-effort {
     color: var(--figma-color-text-secondary);
   }
+
+  &[aria-disabled="true"] > span {
+    color: var(--figma-color-text-tertiary);
+  }
 }
 
 dialog[is="fig-popup"].chat-model-picker-popup {

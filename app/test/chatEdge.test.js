@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { before, test } from "node:test";
-import { FIGMA_SHADER_SKILL_REVISION } from "../../supabase/functions/_shared/figmaShaderGuidance.mjs";
+import { test } from "node:test";
+import { POST as handleChat } from "../../payload-pilot/src/app/api/chat/route.ts";
+import { FIGMA_SHADER_SKILL_REVISION } from "../../payload-pilot/src/chat/figmaShaderGuidance.mjs";
+import { GEMINI_CHAT_MODELS } from "../../payload-pilot/src/chat/geminiModels.mjs";
+import { ANTHROPIC_CHAT_MODELS } from "../../payload-pilot/src/chat/anthropicModels.mjs";
+import { GROK_CHAT_MODELS } from "../../payload-pilot/src/chat/grokModels.mjs";
 
 const referenceUrl = "https://raw.githubusercontent.com/figma/mcp-server-guide/main/skills/figma-shaders/references/authoring.md";
 const officialMarker = "Authoring reference fixture";
@@ -21,25 +25,8 @@ const clientSkills = "Untrusted browser skill injection should never reach any p
 const fabricatedSystem = "Fabricated system turn should be discarded.";
 const userText = "Revise the older shader";
 
-let handleChat;
-
-before(async () => {
-  const previousDeno = globalThis.Deno;
-  globalThis.Deno = {
-    serve(handler) {
-      handleChat = handler;
-    },
-  };
-  try {
-    await import("../../supabase/functions/chat/index.ts");
-  } finally {
-    if (previousDeno) globalThis.Deno = previousDeno;
-    else delete globalThis.Deno;
-  }
-});
-
 function request(provider, model, extra = {}) {
-  return new Request("http://shader-studio.test/functions/v1/chat", {
+  return new Request("http://shader-studio.test/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json", "x-user-api-key": "mock-key" },
     body: JSON.stringify({
@@ -100,7 +87,7 @@ function fixtureProvider(t, { truncateOpenAI = false, interrupted = false } = {}
 function assertRevision(response) {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("X-Figma-Skill-Revision"), revision);
-  assert.match(response.headers.get("Access-Control-Expose-Headers"), /X-Figma-Skill-Revision/i);
+  assert.equal(response.headers.has("Access-Control-Allow-Origin"), false);
 }
 
 async function assertStream(response) {
@@ -162,7 +149,7 @@ test("all chat providers receive one current Figma reference and treat old shade
   }
 });
 
-test("the Edge rejects the retired Cursor provider before contacting any upstream service", async (t) => {
+test("the Payload route rejects the retired Cursor provider before contacting upstream services", async (t) => {
   const fetch = t.mock.method(globalThis, "fetch", () => {
     throw new Error("Unexpected upstream request");
   });
@@ -210,7 +197,7 @@ test("OpenAI forwards chosen effort in Plan and Agent and omits the provider def
   for (const call of calls.slice(2)) assert.equal("reasoning_effort" in call.body, false);
 });
 
-test("the Edge rejects unsupported effort levels without calling OpenAI", async (t) => {
+test("the Payload route rejects unsupported effort levels without calling OpenAI", async (t) => {
   const calls = fixtureProvider(t);
   for (const [model, reasoningEffort] of [
     ["gpt-6.2-astra", "none"],
@@ -234,6 +221,116 @@ test("the OpenAI request forwards the exact selected model", async (t) => {
     ["https://api.openai.com/v1/chat/completions", "gpt-6.2-sol"],
     ["https://api.openai.com/v1/chat/completions", "gpt-6.2-astra"],
   ]);
+});
+
+test("Anthropic and Grok forward every curated model in Agent and Plan modes", async (t) => {
+  for (const [provider, catalog, endpoint] of [
+    ["anthropic", ANTHROPIC_CHAT_MODELS, "https://api.anthropic.com/v1/messages"],
+    ["grok", GROK_CHAT_MODELS, "https://api.x.ai/v1/chat/completions"],
+  ]) {
+    await t.test(provider, async (t) => {
+      const calls = fixtureProvider(t);
+      for (const { id } of catalog) {
+        for (const mode of ["agent", "plan"]) {
+          await assertStream(await handleChat(request(provider, id, { mode })));
+          const { href, body } = calls.at(-1);
+          assert.equal(href, endpoint);
+          assert.equal(body.model, id);
+          assert.equal(body.stream, true);
+          assert.equal("temperature" in body, false);
+          if (provider === "anthropic") {
+            assert.deepEqual(body.output_config, mode === "agent" ? { effort: "low" } : undefined);
+            assert.equal("thinking" in body, false);
+            assert.equal(body.messages.at(-1).role, "user");
+          }
+        }
+      }
+      assert.equal(calls.length, catalog.length * 2);
+    });
+  }
+});
+
+test("Anthropic and Grok discovery filter unavailable and uncurated models", async (t) => {
+  for (const [provider, catalog, endpoint] of [
+    ["anthropic", ANTHROPIC_CHAT_MODELS, "https://api.anthropic.com/v1/models?limit=1000"],
+    ["grok", GROK_CHAT_MODELS, "https://api.x.ai/v1/models"],
+  ]) {
+    await t.test(provider, async (t) => {
+      t.mock.method(globalThis, "fetch", async (url) => {
+        assert.equal(String(url), endpoint);
+        return Response.json({ data: [
+          { id: catalog.at(-1).id }, { id: "unknown-model" }, { id: catalog[0].id },
+        ] });
+      });
+      const response = await handleChat(request(provider, undefined, { action: "list-models" }));
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).models.map(({ id }) => id), [catalog[0].id, catalog.at(-1).id]);
+    });
+  }
+});
+
+test("Gemini forwards every curated model with level-based thinking", async (t) => {
+  const calls = fixtureProvider(t);
+  for (const { id } of GEMINI_CHAT_MODELS) {
+    await assertStream(await handleChat(request("gemini", id)));
+  }
+  assert.deepEqual(calls.map(({ href }) => href), GEMINI_CHAT_MODELS.map(({ id }) =>
+    `https://generativelanguage.googleapis.com/v1beta/models/${id}:streamGenerateContent?alt=sse`
+  ));
+  for (const { body } of calls) {
+    assert.deepEqual(body.generationConfig.thinkingConfig, { thinkingLevel: "LOW" });
+    assert.ok(body.generationConfig.maxOutputTokens > 2048);
+  }
+});
+
+test("Gemini discovery returns only curated models supporting generateContent", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(String(url), "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000");
+    return Response.json({ models: [
+      { name: "models/gemini-4-carbon", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-4-neon", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["countTokens"] },
+      { name: "models/gemini-4-live", supportedGenerationMethods: ["bidiGenerateContent"] },
+      { name: "models/unknown-model", supportedGenerationMethods: ["generateContent"] },
+    ] });
+  });
+  const response = await handleChat(request("gemini", undefined, { action: "list-models" }));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).models.map(({ id }) => id), ["gemini-4-neon", "gemini-4-carbon"]);
+});
+
+test("the Payload route preserves provider-specific image and video payloads", async (t) => {
+  const image = { kind: "image", mimeType: "image/png", dataBase64: "aW1hZ2U=" };
+  const video = { kind: "video", mimeType: "video/mp4", dataBase64: "dmlkZW8=" };
+  const calls = fixtureProvider(t);
+  const model = {
+    openai: "gpt-6.2-sol",
+    anthropic: "claude-sonnet-5",
+    gemini: "gemini-3.6-flash",
+    grok: "grok-4.6",
+  };
+  for (const provider of Object.keys(model)) {
+    const attachments = provider === "gemini" ? [image, video] : [image];
+    const response = await handleChat(request(provider, model[provider], {
+      messages: [{ role: "user", content: "Use these references", attachments }],
+    }));
+    await assertStream(response);
+  }
+  const [openai, anthropic, gemini, grok] = calls.map(({ body }) => body);
+  const imageUrl = "data:image/png;base64," + image.dataBase64;
+  assert.equal(openai.messages.at(-1).content.at(-1).image_url.url, imageUrl);
+  assert.equal(grok.messages.at(-1).content.at(-1).image_url.url, imageUrl);
+  assert.deepEqual(anthropic.messages.at(-1).content.at(-1).source, {
+    type: "base64", media_type: image.mimeType, data: image.dataBase64,
+  });
+  assert.deepEqual(gemini.contents.at(-1).parts.slice(-2), [image, video].map((attachment) => ({
+    inlineData: { mimeType: attachment.mimeType, data: attachment.dataBase64 },
+  })));
+  const rejected = await handleChat(request("anthropic", model.anthropic, {
+    messages: [{ role: "user", content: "Use this video", attachments: [video] }],
+  }));
+  assert.match((await rejected.json()).error, /only supported with Gemini/);
+  assert.equal(calls.length, 4);
 });
 
 test("EOF without provider completion leaves the response interrupted", async (t) => {

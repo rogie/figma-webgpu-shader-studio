@@ -10,6 +10,7 @@ import {
   readPreviewPixelRatioMode,
 } from "./dpi.js";
 import { measurePerf, perfNow, recordPerf } from "./perf.js";
+import { acquirePreviewAdapter } from "./previewAdapter.js";
 import {
   createSilentAudioFrame,
   zeroAudioFrame,
@@ -171,15 +172,7 @@ export class ShaderHost {
         "WebGPU is not available in this browser. Use Chrome/Edge, or Safari Technology Preview."
       );
     }
-    let adapter = null;
-    try {
-      adapter = await navigator.gpu.requestAdapter({
-        powerPreference: "high-performance",
-      });
-    } catch {
-      // Older implementations may reject the preference option.
-    }
-    adapter ||= await navigator.gpu.requestAdapter();
+    const adapter = await acquirePreviewAdapter();
     if (!adapter) throw new Error("Failed to acquire a WebGPU adapter.");
     this.device = await adapter.requestDevice();
     const deviceMax = this.device.limits?.maxTextureDimension2D;
@@ -595,24 +588,30 @@ export class ShaderHost {
     }
   }
 
+  _destroyCompositionLayer(layer) {
+    this._destroyStateObject(layer.state);
+    layer.state = {};
+    for (const key of [
+      "fillTexture",
+      "sourceTexture",
+      "sourceFillUniform",
+    ]) {
+      if (!layer[key]) continue;
+      try {
+        layer[key].destroy();
+      } catch {
+        /* ignore */
+      }
+      layer[key] = null;
+    }
+    layer.sourceUploaded = false;
+    layer.renderedImageFill = null;
+    layer.initialized = false;
+  }
+
   _teardownCompositionResources() {
     for (const layer of this.compositionLayers || []) {
-      this._destroyStateObject(layer.state);
-      layer.state = {};
-      for (const key of [
-        "fillTexture",
-        "sourceTexture",
-        "sourceFillUniform",
-      ]) {
-        if (!layer[key]) continue;
-        try {
-          layer[key].destroy();
-        } catch {
-          /* ignore */
-        }
-        layer[key] = null;
-      }
-      layer.sourceUploaded = false;
+      this._destroyCompositionLayer(layer);
     }
     for (const texture of this._compositionTextures) {
       try {
@@ -1486,13 +1485,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     const startedAt = perfNow();
     if (this.video) this._uploadVideoFrame();
     if (this.htmlElement) this._uploadHtmlFrame();
-    this.frame.output = this.context.getCurrentTexture();
     if (this.compositionLayers) {
       const output = this._presentComposition();
       this.presentedFrames += 1;
       measurePerf("host.present", startedAt);
       return output;
     }
+    this.frame.output = this.context.getCurrentTexture();
     if (!this.effectVisible) {
       const output = this._presentPassthrough();
       this.presentedFrames += 1;
@@ -2132,16 +2131,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
       ? layers.filter((layer) => layer.role === "effect" && layer.enabled)
       : [];
     const { width, height } = this._compositionSize(swapchain, fills);
-    const transparent = fills.length
-      ? this._ensureTransparentTexture(width, height)
-      : null;
     const sourceFills = [];
     const fillTextures = [];
 
     for (const layer of fills) {
       if (this._isSourceFill(layer)) {
         const prepared = this._prepareSourceFill(layer, width, height);
-        sourceFills.push(prepared);
+        const rendered = layer.renderedImageFill;
+        const reusable = layer.sourceType === "image" && layer.sourceUploaded && rendered &&
+          rendered.fillTexture === prepared.fillTexture &&
+          rendered.sourceTexture === prepared.sourceTexture &&
+          rendered.scaleMode === layer.sourceScaleMode && rendered.opacity === layer.sourceOpacity;
+        if (!reusable) {
+          sourceFills.push(prepared);
+        }
         fillTextures.push(prepared.fillTexture);
         continue;
       }
@@ -2157,7 +2160,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     }
 
     let current = fillTextures.length ? fillTextures[0] : this.frame.input;
-    if (fillTextures.length) {
+    if (sourceFills.length || fillTextures.length > 1 || (fillTextures.length && !effects.length)) {
       const encoder = this.device.createCommandEncoder();
       for (const { layer, fillTexture, sourceTexture } of sourceFills) {
         this._encodeSourceFill(encoder, layer, sourceTexture, fillTexture);
@@ -2177,9 +2180,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         current = target;
       }
       if (!effects.length) {
+        const transparent = this._ensureTransparentTexture(width, height);
         this._encodeComposite(encoder, transparent, current, swapchain);
       }
       this.device.queue.submit([encoder.finish()]);
+      for (const { layer, fillTexture, sourceTexture } of sourceFills) {
+        if (layer.sourceType === "image" && layer.sourceUploaded) {
+          layer.renderedImageFill = {
+            fillTexture, sourceTexture,
+            scaleMode: layer.sourceScaleMode, opacity: layer.sourceOpacity,
+          };
+        }
+      }
     }
 
     if (!effects.length) {
@@ -2205,22 +2217,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
   async setComposition(
     layers,
-    { isFill, isAnimated, usesMouse, supportsRenderScale, supportsAudio } = {}
+    { isFill, isAnimated, usesMouse, supportsRenderScale, supportsAudio, sessionId } = {}
   ) {
-    this._playbackGeneration += 1;
+    const generation = ++this._playbackGeneration;
     this._shaderCompilationErrorMessage = null;
-    this._syncCompositionSourcePlayback(false);
-    this._teardownState();
-    this.compositionLayers = (layers || []).map((layer) => ({
-      ...layer,
-      state: {},
-      enabled: layer.enabled !== false,
-      params: layer.params || {},
-      fillTexture: null,
-      sourceTexture: null,
-      sourceFillUniform: null,
-      sourceUploaded: false,
-    }));
+    const liveEdit = Boolean(sessionId && sessionId === this.compositionSessionId && this.compositionLayers);
+    const previous = liveEdit ? this.compositionLayers : [];
+    if (!liveEdit) {
+      this._syncCompositionSourcePlayback(false);
+      this._teardownState();
+    }
+    const retained = new Set();
+    const nextLayers = (layers || []).map((descriptor) => {
+      const layer = previous.find((item) =>
+        item.id === descriptor.id && item.role === descriptor.role &&
+        item.setup === descriptor.setup && item.render === descriptor.render &&
+        item.source === descriptor.source && item.sourceType === descriptor.sourceType
+      );
+      if (layer) retained.add(layer);
+      return Object.assign(layer || { state: {}, initialized: false }, descriptor, {
+        enabled: descriptor.enabled !== false,
+        params: descriptor.params || {},
+      });
+    });
+    for (const layer of previous) {
+      if (!retained.has(layer)) this._destroyCompositionLayer(layer);
+    }
+    this.compositionLayers = nextLayers;
+    this.compositionSessionId = sessionId;
     this._syncCompositionSourcePlayback();
     this.setupFn = (device, frame) => {
       const fills = this.compositionLayers.filter(
@@ -2228,7 +2252,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
       );
       const size = this._compositionSize(frame.output, fills);
       for (const layer of this.compositionLayers) {
-        if (!layer.enabled || typeof layer.setup !== "function") continue;
+        if (!layer.enabled || layer.initialized || typeof layer.setup !== "function") continue;
         const isFillLayer = layer.role === "fill";
         const output = isFillLayer
           ? this._ensureLayerTexture(
@@ -2243,7 +2267,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
           isFillLayer ? null : frame.input,
           output
         );
-        layer.setup?.(device, layerFrame);
+        layer.setup(device, layerFrame);
+        layer.initialized = true;
       }
     };
     this.renderFn = () => this._presentComposition();
@@ -2253,11 +2278,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (!this.usesMouse) this._resetMouse();
     this.supportsRenderScale = Boolean(supportsRenderScale);
     this.supportsAudio = Boolean(supportsAudio);
-    this.frame.frame = 0;
-    this.startTime = performance.now();
-    this.lastTime = this.startTime;
+    if (!liveEdit) {
+      this.frame.frame = 0;
+      this.startTime = performance.now();
+      this.lastTime = this.startTime;
+    }
 
-    this._syncOutputSizeForMode();
+    if (this._syncOutputSizeForMode() && liveEdit) {
+      // Setup may allocate size-dependent buffers. Rebuild them after a real resize.
+      this._teardownState();
+    }
 
     this.device.pushErrorScope("validation");
     let jsError = null;
@@ -2270,8 +2300,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     } catch (err) {
       jsError = err && err.message ? err.message : String(err);
     }
+    // Close this update's scope before another live edit can push its own.
+    const validation = this.device.popErrorScope();
     const shaderCompilationError = await this._shaderCompilationError();
-    const gpuError = await this.device.popErrorScope();
+    const gpuError = await validation;
+    if (generation !== this._playbackGeneration) return false;
 
     if (jsError) {
       this._disableRejectedModule();

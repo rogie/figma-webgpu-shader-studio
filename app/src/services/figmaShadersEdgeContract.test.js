@@ -7,9 +7,9 @@ import {
   SHADER_GET_TOOL,
   SHADER_LIST_TOOL,
   updateShaderToolArguments,
-} from "../../../supabase/functions/figma-shaders/shaderWriteContract.mjs";
+} from "../../../payload-pilot/src/pilot/shaderWriteContract.mjs";
 
-test("edge reads use the unified staging MCP shader tools", () => {
+test("Payload reads use the unified staging MCP shader tools", () => {
   assert.equal(SHADER_LIST_TOOL, "list_shaders");
   assert.equal(SHADER_GET_TOOL, "get_shader");
   assert.deepEqual(listShaderToolArguments(), {});
@@ -22,7 +22,7 @@ test("edge reads use the unified staging MCP shader tools", () => {
   });
 });
 
-test("edge update uses the current staging MCP files contract", () => {
+test("Payload update uses the current staging MCP files contract", () => {
   const args = updateShaderToolArguments({
     id: "shader-1",
     kind: "effect",
@@ -58,7 +58,7 @@ test("edge update uses the current staging MCP files contract", () => {
   assert.equal("mainTs" in args, false);
 });
 
-test("edge reads plans from current and legacy whoami payloads", () => {
+test("Payload reads plans from current and legacy whoami payloads", () => {
   const plans = [{
     key: "team::123",
     name: "Shader team",

@@ -28,36 +28,10 @@ export default function ShaderCard({
   const [previewActive, setPreviewActive] = useState(false);
   const [previewLoaded, setPreviewLoaded] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
-  const cardRef = useRef(null);
   const previewCanvasRef = useRef(null);
   const previewControllerRef = useRef(null);
   const previewActiveRef = useRef(previewActive);
   previewActiveRef.current = previewActive;
-
-  useEffect(() => {
-    const card = cardRef.current;
-    if (!card || !previewId || typeof IntersectionObserver === "undefined") {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting) return;
-        observer.disconnect();
-        import("../embedPage.js")
-          .then(({ prefetchEmbedPreview }) =>
-            prefetchEmbedPreview({
-              id: previewId,
-              kind: previewKind,
-              revision: previewRevision,
-            }),
-          )
-          .catch(() => {});
-      },
-      { rootMargin: "600px 0px" },
-    );
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, [previewId, previewKind, previewRevision]);
 
   useEffect(() => {
     if (!previewLoaded || !previewId || !previewCanvasRef.current) return;
@@ -112,7 +86,6 @@ export default function ShaderCard({
 
   return (
     <fig-card
-      ref={cardRef}
       class={published ? "shader-card is-published" : "shader-card"}
       size={size}
       full=""

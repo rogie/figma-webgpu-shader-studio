@@ -10,7 +10,7 @@ import {
   toApiMessages,
   userContentForApi,
 } from "../src/lib/chatPayload.js";
-import { buildCurrentShaderTurn, buildSystemPrompt } from "../../supabase/functions/chat/prompt.ts";
+import { buildCurrentShaderTurn, buildSystemPrompt } from "../../payload-pilot/src/chat/prompt.ts";
 
 let vite;
 let getChatSkillContext;
@@ -193,7 +193,7 @@ test("agent and plan prompts include only the documented Figma pointer API", () 
   }
 });
 
-test("Edge keeps the full shader snapshot in data and owns the skill context", () => {
+test("The chat route keeps the full shader snapshot in data and owns the skill context", () => {
   const source = `const marker = "${"source-marker-".repeat(1500)}";`;
   const skills = getChatSkillContext();
   const turn = buildCurrentShaderTurn({

@@ -8,11 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import CompositionEditor, {
-  DocumentInputsPane,
-  ExportPropertiesPane,
-  FigmaPropertiesPane,
-} from "./components/CompositionEditor.jsx";
+import Controls from "./components/Controls.jsx";
 import AccountMenu from "./components/AccountMenu.jsx";
 import AppNav from "./components/AppNav.jsx";
 import AppToasts from "./components/AppToasts.jsx";
@@ -157,15 +153,12 @@ import {
   reconcileLibraryShaders,
   writeLibrarySessionCache,
 } from "./lib/librarySessionCache.js";
-import {
-  formatSupabaseError,
-  isTransientCloudWriteError,
-} from "./lib/supabaseFetch.js";
+import { formatCloudError, isTransientCloudWriteError } from "./lib/cloudFetch.js";
 import { resetPropertiesForTarget } from "./lib/propertyReset.js";
 import {
-  getFigmaAccessToken,
-  subscribeFigmaAccessToken,
-} from "./lib/figmaAccessToken.js";
+  isFigmaConnected,
+  subscribeFigmaConnection,
+} from "./lib/figmaConnection.js";
 import { FIGMA_LIBRARY_UI_ENABLED } from "./lib/figmaLibraryUi.js";
 import {
   preferredFigmaPlan,
@@ -177,6 +170,7 @@ import {
   figmaShaderSuccessMessage,
   figmaShaderUpdateMetadata,
   figmaShaderVersionNotes,
+  isLinkedFigmaShaderUnavailable,
 } from "./lib/figmaShaderSync.js";
 import { buildStandaloneEmbedCode } from "./lib/embedCode.js";
 import {
@@ -367,6 +361,7 @@ import {
   makeEmbedUrl,
   makeHomeUrl,
   makeProfileUrl,
+  makePublishedShareUrl,
   makeShareUrl,
   makeViewUrl,
   markShaderPlanBuilt,
@@ -388,7 +383,11 @@ import {
 } from "./lib/thumbnailVariants.js";
 
 const CodePane = lazy(() => import("./components/CodePane.jsx"));
-const Controls = lazy(() => import("./components/Controls.jsx"));
+const loadCompositionEditor = () => import("./components/CompositionEditor.jsx");
+const CompositionEditor = lazy(loadCompositionEditor);
+const DocumentInputsPane = lazy(() => loadCompositionEditor().then((module) => ({ default: module.DocumentInputsPane })));
+const ExportPropertiesPane = lazy(() => loadCompositionEditor().then((module) => ({ default: module.ExportPropertiesPane })));
+const FigmaPropertiesPane = lazy(() => loadCompositionEditor().then((module) => ({ default: module.FigmaPropertiesPane })));
 const ShaderChatSection = lazy(
   () => import("./components/ShaderChatSection.jsx"),
 );
@@ -999,6 +998,13 @@ async function prefetchDocumentAudio(inputs) {
   await Promise.all(urls.map(prefetchAudioUrl));
 }
 
+function disposeCompositionMedia(source) {
+  source.pause?.();
+  if ("srcObject" in source) source.srcObject = null;
+  source.close?.();
+  source.remove?.();
+}
+
 async function hydrateCompositionMediaUrls(composition) {
   if (!composition || typeof composition !== "object") return composition;
   const groups = [
@@ -1518,7 +1524,7 @@ export default function App() {
   const [libraryView, setLibraryView] = useState(savedLibraryView);
   const [figmaTokenConfigured, setFigmaTokenConfigured] = useState(
     () =>
-      FIGMA_LIBRARY_UI_ENABLED ? Boolean(getFigmaAccessToken()) : false
+      FIGMA_LIBRARY_UI_ENABLED ? isFigmaConnected() : false
   );
   const [figmaShaders, setFigmaShaders] = useState([]);
   const [figmaLibraryLoading, setFigmaLibraryLoading] = useState(false);
@@ -2357,10 +2363,10 @@ export default function App() {
       return undefined;
     }
     const syncToken = () => {
-      setFigmaTokenConfigured(Boolean(getFigmaAccessToken()));
+      setFigmaTokenConfigured(isFigmaConnected());
     };
     syncToken();
-    return subscribeFigmaAccessToken(syncToken);
+    return subscribeFigmaConnection(syncToken);
   }, []);
 
   useEffect(() => {
@@ -2997,7 +3003,7 @@ export default function App() {
   }, []);
 
   const hydrateCompositionRefs = useCallback(
-    async (graph, { remoteOnly = routeEmbedRef.current } = {}) => {
+    async (graph, { remoteOnly = routeEmbedRef.current, reuseResolved = false } = {}) => {
       const keys = referencedShaderKeys(graph);
       const latest = {};
       const found = [];
@@ -3063,7 +3069,12 @@ export default function App() {
           );
           continue;
         }
-        if (cloudId) cloudIds.push(cloudId);
+        const cached = !remoteOnly && reuseResolved && resolvedShadersRef.current[key];
+        if (cached?.source && !cached.broken) {
+          store(cached);
+        } else if (cloudId) {
+          cloudIds.push(cloudId);
+        }
       }
 
       if (cloudIds.length) {
@@ -3143,16 +3154,19 @@ export default function App() {
       const compileSessionId = draftSessionRef.current.presetId;
       const compileStartedAt = perfNow();
       const compileGeneration = ++compileGenerationRef.current;
-      host.pause();
+      const sessionId = sessionKindRef.current === COMPOSITION_KIND && syncEditorState
+        ? compileSessionId
+        : undefined;
+      const liveEdit = Boolean(sessionId && host.compositionSessionId === sessionId && host.compositionLayers);
+      const previousLayers = liveEdit ? host.compositionLayers : [];
+      if (!liveEdit) host.pause();
       setFillsLoading(
-        hasAudioInput(graph.inputs) ||
-          graph.fills.some(
-            (fill) =>
-              fill.enabled &&
-              (fill.paint?.type === "image" ||
-                fill.paint?.type === "video" ||
-                fill.paint?.type === "webcam"),
-          ),
+        !liveEdit && (
+          hasAudioInput(graph.inputs) ||
+          graph.fills.some((fill) =>
+            fill.enabled && ["image", "video", "webcam"].includes(fill.paint?.type)
+          )
+        ),
       );
       const hydrationStartedAt = perfNow();
       let hydratedGraph;
@@ -3160,7 +3174,7 @@ export default function App() {
       try {
         [hydratedGraph, resolved] = await Promise.all([
           hydrateCompositionMediaUrls(graph),
-          hydrateCompositionRefs(graph),
+          hydrateCompositionRefs(graph, { reuseResolved: liveEdit }),
         ]);
       } catch (hydrateError) {
         if (compileGeneration === compileGenerationRef.current) {
@@ -3182,388 +3196,454 @@ export default function App() {
       const fillWarnings = [];
       let hasHtmlFill = false;
       const activeWebcamFillIds = new Set();
-      for (const source of compositionMediaSourcesRef.current) {
-        source.pause?.();
-        if ("srcObject" in source) source.srcObject = null;
-        source.close?.();
-        source.remove?.();
-      }
-      compositionMediaSourcesRef.current = [];
-      const loadLayer = (id, role, shaderId, values, enabled = true) => {
-        const sourceOverride =
-          layerSourceOverrides?.get?.(id) || pinnedLayerSources.get(id);
-        const source =
-          (typeof sourceOverride === "string" && sourceOverride) ||
-          resolveReferencedShaderSource(shaderId, {
-            session: routeEmbedRef.current ? null : draftSessionRef.current,
-            drafts: routeEmbedRef.current ? [] : drafts,
-            liveByKey: routeEmbedRef.current
-              ? null
-              : liveShaderSourceRef.current,
-            resolvedByKey: map,
-          });
-        if (!source) return false;
-        try {
-          const loaded = loadModule(source);
-          if (sourceOverride && shaderId) {
-            map.set(shaderId, {
-              ...(map.get(shaderId) || {}),
-              key: shaderId,
-              source,
-              kind: role,
-              features: mergeShaderFeatures(
-                inferFeatures(source),
-                map.get(shaderId)?.features,
-              ),
-              broken: false,
+      const acquiredMedia = [];
+      try {
+        const loadLayer = (id, role, shaderId, values, enabled = true) => {
+          const sourceOverride =
+            layerSourceOverrides?.get?.(id) || pinnedLayerSources.get(id);
+          const source =
+            (typeof sourceOverride === "string" && sourceOverride) ||
+            resolveReferencedShaderSource(shaderId, {
+              session: routeEmbedRef.current ? null : draftSessionRef.current,
+              drafts: routeEmbedRef.current ? [] : drafts,
+              liveByKey: routeEmbedRef.current
+                ? null
+                : liveShaderSourceRef.current,
+              resolvedByKey: map,
             });
-          }
-          layers.push({
-            id,
-            role,
-            enabled,
-            setup: loaded.setup,
-            render: loaded.render,
-            props: loaded.props,
-            params: mergeValues(loaded.props, values),
-          });
-          return true;
-        } catch (loadError) {
-          rememberResolved([
-            {
-              key: shaderId,
-              source,
-              broken: true,
-              name: loadError.message,
-            },
-          ]);
-          return false;
-        }
-      };
-      const retainLiveWebcamStream = async (fillId, fillPaint) => {
-        activeWebcamFillIds.add(fillId);
-        const wantedDevice = fillPaint?.webcam?.deviceId || "";
-        let cached = compositionWebcamStreamsRef.current.get(fillId);
-        const cachedDevice = webcamDeviceId(cached?.stream);
-        if (
-          !isLiveMediaStream(cached?.stream) ||
-          (wantedDevice && cachedDevice && wantedDevice !== cachedDevice)
-        ) {
-          if (cached?.owned) {
-            cached.stream?.getTracks?.().forEach((track) => track.stop());
-          }
-          compositionWebcamStreamsRef.current.delete(fillId);
-          cached = null;
-        }
-        let stream = cached?.stream || null;
-        if (!stream) {
-          const pickerStream = readFillWebcamStream();
-          const pickerDevice = webcamDeviceId(pickerStream);
-          if (
-            pickerStream &&
-            (!wantedDevice || !pickerDevice || pickerDevice === wantedDevice)
-          ) {
-            stream =
-              typeof pickerStream.clone === "function"
-                ? pickerStream.clone()
-                : pickerStream;
-            cached = {
-              stream,
-              owned: stream !== pickerStream,
-            };
-          } else if (navigator.mediaDevices?.getUserMedia) {
-            stream = await acquireWebcamStream({
-              deviceId: wantedDevice,
-              audio:
-                experimentalAudioRef.current && supportsAudioRef.current,
+          if (!source) return false;
+          try {
+            const existing = previousLayers.find((layer) =>
+              layer.id === id && layer.role === role && layer.shaderSource === source
+            );
+            const loaded = existing || loadModule(source);
+            if (sourceOverride && shaderId) {
+              map.set(shaderId, {
+                ...(map.get(shaderId) || {}),
+                key: shaderId,
+                source,
+                kind: role,
+                features: mergeShaderFeatures(
+                  inferFeatures(source),
+                  map.get(shaderId)?.features,
+                ),
+                broken: false,
+              });
+            }
+            layers.push({
+              id,
+              role,
+              enabled,
+              shaderSource: source,
+              setup: loaded.setup,
+              render: loaded.render,
+              props: loaded.props,
+              params: mergeValues(loaded.props, values),
             });
-            cached = { stream, owned: true };
-          }
-          if (stream) {
-            compositionWebcamStreamsRef.current.set(fillId, cached);
-          }
-        }
-        return stream;
-      };
-      const addFallbackFill = async (fill, fillError) => {
-        fillWarnings.push(fillLoadErrorMessage(fill, fillError));
-        try {
-          const { width, height } = paintSize(host);
-          const bitmap = await rasterizePaintFill(
-            sampleFallbackPaint(defaultInputUrl),
-            width,
-            height,
-          );
-          if (compileGeneration !== compileGenerationRef.current) {
-            bitmap.close?.();
+            return true;
+          } catch (loadError) {
+            rememberResolved([
+              {
+                key: shaderId,
+                source,
+                broken: true,
+                name: loadError.message,
+              },
+            ]);
             return false;
           }
-          compositionMediaSourcesRef.current.push(bitmap);
-          layers.push({
-            id: fill.id,
-            role: "fill",
-            enabled: true,
-            source: bitmap,
-            sourceType: "image",
-            props: {},
-            params: {},
-          });
-          return true;
-        } catch {
-          return false;
-        }
-      };
-      for (const fill of graph.fills.slice().reverse()) {
-        if (!fill.enabled) {
-          if (isLiveWebcamFill(fill)) {
-            await retainLiveWebcamStream(fill.id, fill.paint);
+        };
+        const retainLiveWebcamStream = async (fillId, fillPaint) => {
+          activeWebcamFillIds.add(fillId);
+          const wantedDevice = fillPaint?.webcam?.deviceId || "";
+          let cached = compositionWebcamStreamsRef.current.get(fillId);
+          const cachedDevice = webcamDeviceId(cached?.stream);
+          if (
+            !isLiveMediaStream(cached?.stream) ||
+            (wantedDevice && cachedDevice && wantedDevice !== cachedDevice)
+          ) {
+            if (cached?.owned) {
+              cached.stream?.getTracks?.().forEach((track) => track.stop());
+            }
+            compositionWebcamStreamsRef.current.delete(fillId);
+            cached = null;
+          }
+          let stream = cached?.stream || null;
+          if (!stream) {
+            const pickerStream = readFillWebcamStream();
+            const pickerDevice = webcamDeviceId(pickerStream);
+            if (
+              pickerStream &&
+              (!wantedDevice || !pickerDevice || pickerDevice === wantedDevice)
+            ) {
+              stream =
+                typeof pickerStream.clone === "function"
+                  ? pickerStream.clone()
+                  : pickerStream;
+              cached = {
+                stream,
+                owned: stream !== pickerStream,
+              };
+            } else if (navigator.mediaDevices?.getUserMedia) {
+              stream = await acquireWebcamStream({
+                deviceId: wantedDevice,
+                audio:
+                  experimentalAudioRef.current && supportsAudioRef.current,
+              });
+              cached = { stream, owned: true };
+            }
             if (compileGeneration !== compileGenerationRef.current) {
-              return false;
+              if (cached?.owned) stream?.getTracks().forEach((track) => track.stop());
+              return null;
+            }
+            if (stream) {
+              compositionWebcamStreamsRef.current.set(fillId, cached);
             }
           }
-          continue;
-        }
-        if (fill.type === "html") {
-          const element = htmlInputRef.current;
-          if (!element) {
-            await addFallbackFill(fill);
-            continue;
-          }
-          hasHtmlFill = true;
-          layers.push({
-            id: fill.id,
-            role: "fill",
-            enabled: true,
-            source: element,
-            sourceType: "html",
-            sourceScaleMode: "fill",
-            sourceOpacity: 1,
-            props: {},
-            params: {},
-          });
-          continue;
-        }
-        if (fill.type === "shader" && fill.shaderId) {
-          const loaded = loadLayer(
-            fill.id,
-            "fill",
-            fill.shaderId,
-            fill.values,
-            true
-          );
-          if (!loaded) await addFallbackFill(fill);
-          continue;
-        }
-        const fillPaint = resolvePaintFill(fill.paint, {
-          defaultImageUrl: defaultInputUrl,
-          defaultVectorUrl,
-          defaultVideoUrl,
-        });
-        if (!isPaintFillType(fillPaint?.type)) continue;
-        try {
-          if (fillPaint.type === "video") {
-            const assetUrl =
-              !fillPaint.video?.url && fillPaint.video?.assetPath
-                ? await getAssetUrl(fillPaint.video.assetPath)
-                : "";
-            const resolvedPaint = resolvePaintFill(
-              assetUrl
-                ? {
-                    ...fillPaint,
-                    video: { ...fillPaint.video, url: assetUrl },
-                  }
-                : fillPaint,
-              {
-                defaultVideoUrl,
-              }
+          return stream;
+        };
+        const addFallbackFill = async (fill, fillError) => {
+          fillWarnings.push(fillLoadErrorMessage(fill, fillError));
+          try {
+            const { width, height } = paintSize(host);
+            const bitmap = await rasterizePaintFill(
+              sampleFallbackPaint(defaultInputUrl),
+              width,
+              height,
             );
-            const video = createHiddenVideoElement();
-            video.src = resolvedPaint.video?.url || defaultVideoUrl;
-            await waitForVideoFrame(video, "Could not load video fill.");
             if (compileGeneration !== compileGenerationRef.current) {
-              video.remove();
+              bitmap.close?.();
               return false;
             }
-            compositionMediaSourcesRef.current.push(video);
+            acquiredMedia.push(bitmap);
             layers.push({
               id: fill.id,
               role: "fill",
               enabled: true,
-              source: video,
-              sourceType: "video",
-              sourceScaleMode: resolvedPaint.video?.scaleMode || "fill",
-              sourceOpacity:
-                resolvedPaint.video?.opacity ?? resolvedPaint.opacity ?? 1,
+              source: bitmap,
+              sourceType: "image",
+              props: {},
+              params: {},
+            });
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const rasterSize = paintSize(host);
+        for (const fill of graph.fills.slice().reverse()) {
+          if (!fill.enabled) {
+            if (isLiveWebcamFill(fill)) {
+              await retainLiveWebcamStream(fill.id, fill.paint);
+              if (compileGeneration !== compileGenerationRef.current) {
+                return false;
+              }
+            }
+            continue;
+          }
+          if (fill.type === "html") {
+            const element = htmlInputRef.current;
+            if (!element) {
+              await addFallbackFill(fill);
+              continue;
+            }
+            hasHtmlFill = true;
+            layers.push({
+              id: fill.id,
+              role: "fill",
+              enabled: true,
+              source: element,
+              sourceType: "html",
+              sourceScaleMode: "fill",
+              sourceOpacity: 1,
               props: {},
               params: {},
             });
             continue;
           }
-          if (fillPaint.type === "webcam" && fillPaint.webcam?.live !== false) {
-            const stream = await retainLiveWebcamStream(fill.id, fillPaint);
-            if (compileGeneration !== compileGenerationRef.current) {
-              return false;
-            }
-            if (stream) {
-              const webcamSettings = paintImageSource(fillPaint);
+          if (fill.type === "shader" && fill.shaderId) {
+            const loaded = loadLayer(
+              fill.id,
+              "fill",
+              fill.shaderId,
+              fill.values,
+              true
+            );
+            if (!loaded) await addFallbackFill(fill);
+            continue;
+          }
+          const fillPaint = resolvePaintFill(fill.paint, {
+            defaultImageUrl: defaultInputUrl,
+            defaultVectorUrl,
+            defaultVideoUrl,
+          });
+          if (!isPaintFillType(fillPaint?.type)) continue;
+          // Opacity is a compositor uniform. Keep the decoded media and GPU texture
+          // while scrubbing it. Images still rasterize fit, crop and tile in point space.
+          const liveWebcam = fillPaint.type === "webcam" && fillPaint.webcam?.live !== false;
+          const media = paintImageSource(fillPaint);
+          const sourceOpacity = fillPaint.type === "video"
+            ? media.opacity ?? fillPaint.opacity ?? 1
+            : media.opacity ?? 1;
+          const sourceScaleMode = media.scaleMode || "fill";
+          const rasterPaint = fillPaint.type === "image"
+            ? { ...fillPaint, image: { ...fillPaint.image, opacity: 1 } }
+            : fillPaint;
+          const mediaKey = liveWebcam
+            ? JSON.stringify(["webcam", fillPaint.webcam?.deviceId || ""])
+            : fillPaint.type === "video"
+              ? JSON.stringify(["video", media.url, media.assetPath])
+              : JSON.stringify([rasterSize, fillPaint.type === "image" ? rasterPaint.image : rasterPaint, fillPaint.type]);
+          const previous = previousLayers.find((layer) =>
+            layer.id === fill.id && layer.mediaKey === mediaKey
+          );
+          if (previous && (!liveWebcam || isLiveMediaStream(previous.source.srcObject))) {
+            if (liveWebcam) activeWebcamFillIds.add(fill.id);
+            layers.push({
+              id: fill.id,
+              role: "fill",
+              source: previous.source,
+              sourceType: previous.sourceType,
+              mediaKey,
+              sourceOpacity: liveWebcam || ["image", "video"].includes(fillPaint.type) ? sourceOpacity : 1,
+              sourceScaleMode: liveWebcam || fillPaint.type === "video" ? sourceScaleMode : undefined,
+              props: {},
+              params: {},
+            });
+            continue;
+          }
+          try {
+            if (fillPaint.type === "video") {
+              const assetUrl =
+                !fillPaint.video?.url && fillPaint.video?.assetPath
+                  ? await getAssetUrl(fillPaint.video.assetPath)
+                  : "";
+              const resolvedPaint = resolvePaintFill(
+                assetUrl
+                  ? {
+                      ...fillPaint,
+                      video: { ...fillPaint.video, url: assetUrl },
+                    }
+                  : fillPaint,
+                {
+                  defaultVideoUrl,
+                }
+              );
               const video = createHiddenVideoElement();
-              video.srcObject = stream;
-              await waitForVideoFrame(video, "Could not load webcam fill.");
+              acquiredMedia.push(video);
+              video.src = resolvedPaint.video?.url || defaultVideoUrl;
+              await waitForVideoFrame(video, "Could not load video fill.");
               if (compileGeneration !== compileGenerationRef.current) {
-                video.srcObject = null;
                 video.remove();
                 return false;
               }
-              compositionMediaSourcesRef.current.push(video);
               layers.push({
                 id: fill.id,
                 role: "fill",
                 enabled: true,
                 source: video,
-                sourceType: "webcam",
-                sourceScaleMode: webcamSettings.scaleMode || "fill",
-                sourceOpacity: webcamSettings.opacity ?? 1,
+                mediaKey,
+                sourceType: "video",
+                sourceScaleMode: resolvedPaint.video?.scaleMode || "fill",
+                sourceOpacity:
+                  resolvedPaint.video?.opacity ?? resolvedPaint.opacity ?? 1,
                 props: {},
                 params: {},
               });
               continue;
             }
-          }
-          const { width, height } = paintSize(host);
-          const assetPath = fillPaint.image?.assetPath;
-          const assetUrl =
-            !fillPaint.image?.url && assetPath
-              ? await getAssetUrl(assetPath)
-              : "";
-          const paint = assetUrl
-            ? {
-                ...fillPaint,
-                image: { ...fillPaint.image, url: assetUrl },
+            if (fillPaint.type === "webcam" && fillPaint.webcam?.live !== false) {
+              const stream = await retainLiveWebcamStream(fill.id, fillPaint);
+              if (compileGeneration !== compileGenerationRef.current) {
+                return false;
               }
-            : fillPaint;
-          const bitmap = await rasterizePaintFill(paint, width, height);
-          if (compileGeneration !== compileGenerationRef.current) {
-            bitmap.close?.();
-            return false;
+              if (stream) {
+                const webcamSettings = paintImageSource(fillPaint);
+                const video = createHiddenVideoElement();
+                acquiredMedia.push(video);
+                video.srcObject = stream;
+                await waitForVideoFrame(video, "Could not load webcam fill.");
+                if (compileGeneration !== compileGenerationRef.current) {
+                  video.srcObject = null;
+                  video.remove();
+                  return false;
+                }
+                layers.push({
+                  id: fill.id,
+                  role: "fill",
+                  enabled: true,
+                  source: video,
+                  mediaKey,
+                  sourceType: "webcam",
+                  sourceScaleMode: webcamSettings.scaleMode || "fill",
+                  sourceOpacity: webcamSettings.opacity ?? 1,
+                  props: {},
+                  params: {},
+                });
+                continue;
+              }
+            }
+            const { width, height } = paintSize(host);
+            const assetPath = fillPaint.image?.assetPath;
+            const assetUrl =
+              !fillPaint.image?.url && assetPath
+                ? await getAssetUrl(assetPath)
+                : "";
+            const paint = assetUrl
+              ? {
+                  ...rasterPaint,
+                  image: { ...rasterPaint.image, url: assetUrl },
+                }
+              : rasterPaint;
+            const bitmap = await rasterizePaintFill(paint, width, height);
+            if (compileGeneration !== compileGenerationRef.current) {
+              bitmap.close?.();
+              return false;
+            }
+            acquiredMedia.push(bitmap);
+            layers.push({
+              id: fill.id,
+              role: "fill",
+              enabled: true,
+              source: bitmap,
+              mediaKey,
+              sourceType: "image",
+              sourceOpacity: fillPaint.type === "image" ? sourceOpacity : 1,
+              props: {},
+              params: {},
+            });
+          } catch (paintError) {
+            await addFallbackFill(fill, paintError);
           }
-          compositionMediaSourcesRef.current.push(bitmap);
-          layers.push({
-            id: fill.id,
-            role: "fill",
-            enabled: true,
-            source: bitmap,
-            sourceType: "image",
-            props: {},
-            params: {},
-          });
-        } catch (paintError) {
-          await addFallbackFill(fill, paintError);
         }
-      }
-      for (const [fillId, cached] of compositionWebcamStreamsRef.current) {
-        if (activeWebcamFillIds.has(fillId)) continue;
-        if (cached?.owned) {
-          cached.stream?.getTracks?.().forEach((track) => track.stop());
+        if (compileGeneration !== compileGenerationRef.current) return false;
+        for (const [fillId, cached] of compositionWebcamStreamsRef.current) {
+          if (activeWebcamFillIds.has(fillId)) continue;
+          if (cached?.owned) {
+            cached.stream?.getTracks?.().forEach((track) => track.stop());
+          }
+          compositionWebcamStreamsRef.current.delete(fillId);
         }
-        compositionWebcamStreamsRef.current.delete(fillId);
-      }
-      for (const effect of graph.effects) {
-        loadLayer(
-          effect.id,
-          "effect",
-          effect.shaderId,
-          effect.values,
-          effect.enabled
+        for (const effect of graph.effects) {
+          loadLayer(
+            effect.id,
+            "effect",
+            effect.shaderId,
+            effect.values,
+            effect.enabled
+          );
+        }
+        const missingEffect = graph.effects.find(
+          (effect) =>
+            effect.enabled &&
+            !layers.some(
+              (layer) => layer.role === "effect" && layer.id === effect.id,
+            ),
         );
-      }
-      const missingEffect = graph.effects.find(
-        (effect) =>
-          effect.enabled &&
-          !layers.some(
-            (layer) => layer.role === "effect" && layer.id === effect.id,
-          ),
-      );
-      if (missingEffect) {
-        setFillsLoading(false);
-        finishSessionResourceLoad(compileSessionId);
-        reportAppError(`Effect ${missingEffect.id} could not be loaded.`);
-        return false;
-      }
-      const features = collectCompositionFeatures(graph, map);
-      const audioGated =
-        experimentalAudioRef.current &&
-        (Boolean(features.supportsAudio) || supportsAudioRef.current);
-      let ok;
-      try {
-        ok = await host.setComposition(layers, {
-          isFill: layers.some((layer) => layer.role === "fill"),
-          isAnimated: features.isAnimated || hasHtmlFill || audioGated,
-          usesMouse: features.usesMouse,
-          supportsRenderScale: false,
-          supportsAudio: audioGated,
-        });
-      } catch (compositionError) {
-        if (compileGeneration === compileGenerationRef.current) {
+        if (missingEffect) {
           setFillsLoading(false);
           finishSessionResourceLoad(compileSessionId);
-          setError(compositionError.message || String(compositionError));
+          reportAppError(`Effect ${missingEffect.id} could not be loaded.`);
+          return false;
         }
-        return false;
-      }
-      if (
-        compileGeneration !== compileGenerationRef.current ||
-        hostRef.current !== host
-      ) {
-        return false;
-      }
-      if (!ok) {
+        const features = collectCompositionFeatures(graph, map);
+        const audioGated =
+          experimentalAudioRef.current &&
+          (Boolean(features.supportsAudio) || supportsAudioRef.current);
+        let ok;
+        try {
+          if (liveEdit) {
+            // Sliders may have committed newer values while a replacement image decoded.
+            const current = compositionRef.current;
+            const currentLayers = [...(current?.fills || []), ...(current?.effects || [])];
+            for (const layer of layers) {
+              if (!layer.render) continue;
+              const latest = currentLayers.find((item) => item.id === layer.id);
+              if (latest) layer.params = mergeValues(layer.props, latest.values);
+            }
+          }
+          const applying = host.setComposition(layers, {
+            sessionId,
+            isFill: layers.some((layer) => layer.role === "fill"),
+            isAnimated: features.isAnimated || hasHtmlFill || audioGated,
+            usesMouse: features.usesMouse,
+            supportsRenderScale: false,
+            supportsAudio: audioGated,
+          });
+          // Ownership transfers when the host installs the new stack, before async GPU validation.
+          const ownedMedia = new Set([...compositionMediaSourcesRef.current, ...acquiredMedia]);
+          const retainedMedia = new Set(layers.map((layer) => layer.source).filter((source) => ownedMedia.has(source)));
+          compositionMediaSourcesRef.current = [...retainedMedia];
+          acquiredMedia.length = 0;
+          for (const source of ownedMedia) {
+            if (!retainedMedia.has(source)) disposeCompositionMedia(source);
+          }
+          ok = await applying;
+        } catch (compositionError) {
+          if (compileGeneration === compileGenerationRef.current) {
+            setFillsLoading(false);
+            finishSessionResourceLoad(compileSessionId);
+            setError(compositionError.message || String(compositionError));
+          }
+          return false;
+        }
+        if (
+          compileGeneration !== compileGenerationRef.current ||
+          hostRef.current !== host
+        ) {
+          return false;
+        }
+        if (!ok) {
+          setFillsLoading(false);
+          finishSessionResourceLoad(compileSessionId);
+          setRunning(false);
+          return false;
+        }
         setFillsLoading(false);
         finishSessionResourceLoad(compileSessionId);
-        setRunning(false);
-        return false;
-      }
-      setFillsLoading(false);
-      finishSessionResourceLoad(compileSessionId);
-      if (fillWarnings.length) reportAppError(fillWarnings.join(" "));
-      else setError(null);
-      measurePerf("navigation.compositionCompile", compileStartedAt);
-      if (syncEditorState) {
-        const selected =
-          (sessionKindRef.current === "effect"
-            ? layers.find((layer) => layer.id === EFFECT_PREVIEW_LAYER_ID)
-            : layers.find((layer) => layer.id === selectedLayerIdRef.current)) ||
-          layers[0] ||
-          null;
-        if (selected) {
-          setSelectedLayerId(selected.id);
-          setProps(selected.props);
-          setRuntimeValues(selected.params);
-        } else {
-          setProps({});
-          setRuntimeValues({});
+        if (fillWarnings.length) reportAppError(fillWarnings.join(" "));
+        else setError(null);
+        measurePerf("navigation.compositionCompile", compileStartedAt);
+        if (syncEditorState) {
+          const selectedId = sessionKindRef.current === "effect"
+            ? EFFECT_PREVIEW_LAYER_ID
+            : selectedLayerIdRef.current;
+          const selected = host.compositionLayers.find((layer) => layer.id === selectedId)
+            || host.compositionLayers[0];
+          if (selected) {
+            selectedLayerIdRef.current = selected.id;
+            setSelectedLayerId(selected.id);
+            setProps(selected.props);
+            setRuntimeValues(selected.params);
+          } else {
+            setProps({});
+            setRuntimeValues({});
+          }
+          setError(null);
+          setThumbnailRefreshRevision((revision) => revision + 1);
         }
-        setError(null);
-        setThumbnailRefreshRevision((revision) => revision + 1);
-      }
-      if (
-        presentSessionId ||
-        (playPreferenceRef.current &&
-          (features.isAnimated || hasHtmlFill || audioGated))
-      ) {
-        if (presentWindowOpenRef.current) {
+        if (
+          presentSessionId ||
+          (playPreferenceRef.current &&
+            (features.isAnimated || hasHtmlFill || audioGated))
+        ) {
+          if (presentWindowOpenRef.current) {
+            host.pause();
+            host.setActive(false);
+          } else {
+            host.setActive(true);
+            host.play();
+          }
+          setRunning(true);
+        } else {
           host.pause();
-          host.setActive(false);
-        } else {
-          host.setActive(true);
-          host.play();
+          setRunning(false);
         }
-        setRunning(true);
-      } else {
-        host.pause();
-        setRunning(false);
+        recordNavigationFirstFrame();
+        return true;
+      } finally {
+        for (const source of acquiredMedia) disposeCompositionMedia(source);
       }
-      recordNavigationFirstFrame();
-      return true;
     },
     [
       drafts,
@@ -4604,7 +4684,7 @@ export default function App() {
     clearTimeout(compileTimer.current);
     const switchedShader = lastCompiledPresetRef.current !== presetId;
     lastCompiledPresetRef.current = presetId;
-    if (switchedShader) {
+    if (switchedShader || sessionKind === COMPOSITION_KIND) {
       compileRef.current(source);
       return;
     }
@@ -4871,10 +4951,7 @@ export default function App() {
     () => () => {
       window.clearTimeout(thumbnailPreviewTimerRef.current);
       for (const source of compositionMediaSourcesRef.current) {
-        source.pause?.();
-        if ("srcObject" in source) source.srcObject = null;
-        source.close?.();
-        source.remove?.();
+        disposeCompositionMedia(source);
       }
       compositionMediaSourcesRef.current = [];
       for (const cached of compositionWebcamStreamsRef.current.values()) {
@@ -5775,9 +5852,9 @@ export default function App() {
         } catch (cloudError) {
           await openLocal();
           showNotice(
-            formatSupabaseError(
+            formatCloudError(
               cloudError,
-              "Created a local composition. Apply the compositions database migration to save it to the cloud."
+              "Created a local composition. Open it and save again when the cloud service is available."
             ),
             { error: true }
           );
@@ -5960,6 +6037,10 @@ export default function App() {
         }
         measurePerf("navigation.getShader", fetchStartedAt);
         if (requestId !== sessionRequestRef.current) return;
+        if (!requireAccessible && fullShader.is_public && (!user || fullShader.owner_id !== user.id)) {
+          window.location.assign(makeViewUrl(fullShader.id, fullShader.kind));
+          return;
+        }
         if (requireAccessible) {
           const expectedComposition = expectedKind === COMPOSITION_KIND;
           const actualComposition = fullShader.kind === COMPOSITION_KIND;
@@ -6079,6 +6160,7 @@ export default function App() {
       beginSessionResourceLoad,
       finishSessionResourceLoad,
       setShaderRoute,
+      user,
     ],
   );
 
@@ -6213,7 +6295,7 @@ export default function App() {
       });
     } catch (libraryError) {
       if (!isCurrent()) return;
-      const message = formatSupabaseError(
+      const message = formatCloudError(
         libraryError,
         "Could not load shaders from the server."
       );
@@ -6837,17 +6919,9 @@ export default function App() {
     (id, kind) => {
       if (!id) return;
       persistActiveDraft();
-      window.history.pushState({}, "", makeViewUrl(id, kind));
-      routeEmbedRef.current = false;
-      routeViewRef.current = true;
-      setRouteId(id);
-      setRouteKind(kind === COMPOSITION_KIND ? COMPOSITION_KIND : null);
-      setRouteProfile(null);
-      setRouteEmbed(false);
-      setRouteView(true);
-      openSharedRouteId(id, kind);
+      window.location.assign(makeViewUrl(id, kind));
     },
-    [openSharedRouteId, persistActiveDraft],
+    [persistActiveDraft],
   );
   const openReferencedShaderInView = useCallback(
     (key) => {
@@ -7178,12 +7252,15 @@ export default function App() {
         const nextGraph = compositionWithLayerValues(graph, layerId, next);
         compositionRef.current = nextGraph;
         setComposition(nextGraph);
-        setProps(reset.props);
-        setRuntimeValues(next);
+        if (selectedLayerIdRef.current === layerId) {
+          setProps(reset.props);
+          setRuntimeValues(next);
+        } else {
+          hostRef.current?.setCompositionLayerParams(layerId, next);
+        }
         setLayerControlsEpoch((epoch) => epoch + 1);
         setError(null);
         setDirty(true);
-        compileCompositionRef.current?.(nextGraph);
       } catch (resetError) {
         reportAppError(resetError.message || String(resetError));
       }
@@ -7720,6 +7797,11 @@ export default function App() {
 
   const saveShader = useCallback(
     async (options = {}) => {
+      const route = getAppRoute();
+      if (route.kind === COMPOSITION_KIND && route.id && !isDraftId(route.id) && currentShader?.id !== route.id) {
+        if (!options.background) showNotice("Wait for the composition to load before saving.");
+        return null;
+      }
       if (protectedPreview) {
         if (options.background !== true) {
           showNotice("Duplicate this shader to make changes.");
@@ -8385,7 +8467,7 @@ export default function App() {
           );
         } else if (saveStillActive) {
           showNotice(
-            formatSupabaseError(saveError, "Could not save shader."),
+            formatCloudError(saveError, "Could not save shader."),
             { error: true },
           );
         }
@@ -9149,12 +9231,12 @@ export default function App() {
       }
       setPublishToast({
         phase: "done",
-        url: makeShareUrl(saved.id, saved.kind),
+        url: makePublishedShareUrl(saved.id, saved.kind),
         kind: saved.kind,
       });
     } catch (publishError) {
       setPublishToast(null);
-      const message = formatSupabaseError(publishError, "Publish failed.");
+      const message = formatCloudError(publishError, "Publish failed.");
       showNotice(message, { error: true });
     }
   }, [saveShader, saving, showNotice, user]);
@@ -9179,7 +9261,7 @@ export default function App() {
       });
       if (!saved) return;
     } catch (unpublishError) {
-      const message = formatSupabaseError(unpublishError, "Unpublish failed.");
+      const message = formatCloudError(unpublishError, "Unpublish failed.");
       showNotice(message, { error: true });
     }
   }, [currentShader?.id, isOwner, saveShader, saving, showNotice, user]);
@@ -9725,7 +9807,7 @@ export default function App() {
       return;
     }
     await navigator.clipboard.writeText(
-      makeShareUrl(currentShader.id, currentShader.kind)
+      makePublishedShareUrl(currentShader.id, currentShader.kind)
     );
     showNotice("Share link copied");
   }, [currentShader, dirty, showNotice]);
@@ -10431,7 +10513,7 @@ export default function App() {
     sessionKind === "effect" || (sessionKind === "fill" && viewMode !== "view");
 
   const renderPropertiesPanelContent = (viewDialog = null) => (
-    <>
+    <Suspense fallback={null}>
       {viewMode === "view" && renderShaderViewHeader(viewDialog)}
 
       {!viewDialog?.minimized && <fig-content
@@ -10713,7 +10795,7 @@ export default function App() {
             </div>
           )}
       </fig-content>}
-    </>
+    </Suspense>
   );
 
   const renderPropertiesPanel = (editorHeader) => (
@@ -10829,49 +10911,6 @@ export default function App() {
     [currentShader, isOwner, presetId, setCurrentShader]
   );
 
-  const runFigmaUpdate = useCallback(
-    async (snapshot, link, operation) => {
-      setFigmaSyncing(true);
-      setFigmaSyncToast({
-        phase: "syncing",
-        message: figmaShaderProgressMessage(operation, snapshot.kind),
-      });
-      try {
-        const pkg = buildFigmaShaderPackage(snapshot.source, snapshot.name);
-        const metadata = figmaShaderUpdateMetadata({
-          ...snapshot,
-          mainTs: pkg.mainTs,
-          features: pkg.features,
-        });
-        const result = await updateFigmaShader({
-          id: link.figma_shader_id,
-          kind: snapshot.kind,
-          mainTs: pkg.mainTs,
-          metadata,
-          commitMessage: `${
-            operation === "create" ? "Create" : "Update"
-          } ${snapshot.name} from Shader Studio`,
-          ...figmaShaderVersionNotes({ ...snapshot, mainTs: pkg.mainTs }, metadata, operation),
-        });
-        await persistCurrentFigmaLink({
-          ...link,
-          figma_shader_version:
-            result.version || link.figma_shader_version || null,
-        });
-        setFigmaSyncToast({
-          phase: "done",
-          message: figmaShaderSuccessMessage(operation, snapshot.kind),
-        });
-      } catch (syncError) {
-        setFigmaSyncToast(null);
-        showNotice(syncError.message || String(syncError), { error: true });
-      } finally {
-        setFigmaSyncing(false);
-      }
-    },
-    [persistCurrentFigmaLink, showNotice]
-  );
-
   const createShaderInFigma = useCallback(
     async (snapshot, planKey) => {
       setFigmaSyncing(true);
@@ -10907,7 +10946,61 @@ export default function App() {
     [persistCurrentFigmaLink, showNotice]
   );
 
-  const beginFigmaSync = useCallback(async () => {
+  const chooseFigmaCreatePlan = useCallback(async (snapshot, replacementReason) => {
+    const plans = await listFigmaPlans();
+    if (!plans.length) {
+      throw new Error("No writable Figma team or organization is available.");
+    }
+    const preferred = preferredFigmaPlan(plans);
+    if (preferred && !replacementReason) {
+      await createShaderInFigma(snapshot, preferred.key);
+      return;
+    }
+    setFigmaPlans(plans);
+    setFigmaPlanKey(preferred?.key || plans[0].key);
+    setPendingFigmaCreate({ snapshot, replacementReason });
+  }, [createShaderInFigma]);
+
+  const runFigmaUpdate = useCallback(async (snapshot, link) => {
+    setFigmaSyncToast({
+      phase: "syncing",
+      message: figmaShaderProgressMessage("update", snapshot.kind),
+    });
+    const pkg = buildFigmaShaderPackage(snapshot.source, snapshot.name);
+    const metadata = figmaShaderUpdateMetadata({
+      ...snapshot,
+      mainTs: pkg.mainTs,
+      features: pkg.features,
+    });
+    let result;
+    try {
+      result = await updateFigmaShader({
+        id: link.figma_shader_id,
+        kind: snapshot.kind,
+        mainTs: pkg.mainTs,
+        metadata,
+        commitMessage: `Update ${snapshot.name} from Shader Studio`,
+        ...figmaShaderVersionNotes({ ...snapshot, mainTs: pkg.mainTs }, metadata, "update"),
+      });
+    } catch (error) {
+      if (!(await isLinkedFigmaShaderUnavailable(error, link.figma_shader_id, getFigmaShader))) {
+        throw error;
+      }
+      setFigmaSyncToast(null);
+      await chooseFigmaCreatePlan(snapshot, "unavailable");
+      return;
+    }
+    await persistCurrentFigmaLink({
+      ...link,
+      figma_shader_version: result.version || link.figma_shader_version || null,
+    });
+    setFigmaSyncToast({
+      phase: "done",
+      message: figmaShaderSuccessMessage("update", snapshot.kind),
+    });
+  }, [chooseFigmaCreatePlan, persistCurrentFigmaLink]);
+
+  const beginFigmaSync = useCallback(async (createNew = false) => {
     if (figmaSyncing || sessionKind === COMPOSITION_KIND) return;
     const audioInputs = hasAudioInput(
       sessionKind === COMPOSITION_KIND
@@ -10932,30 +11025,23 @@ export default function App() {
           ? "fill"
           : "effect",
     };
-    if (activeFigmaLink.figma_shader_id) {
-      await runFigmaUpdate(snapshot, activeFigmaLink, "update");
-      return;
-    }
+    setFigmaSyncing(true);
     try {
-      const plans = await listFigmaPlans();
-      if (!plans.length) {
-        throw new Error("No writable Figma team or organization is available.");
+      if (activeFigmaLink.figma_shader_id && !createNew) {
+        await runFigmaUpdate(snapshot, activeFigmaLink);
+      } else {
+        await chooseFigmaCreatePlan(snapshot, activeFigmaLink.figma_shader_id ? "manual" : undefined);
       }
-      const preferred = preferredFigmaPlan(plans);
-      if (preferred) {
-        await createShaderInFigma(snapshot, preferred.key);
-        return;
-      }
-      setFigmaPlans(plans);
-      setFigmaPlanKey(plans[0].key);
-      setPendingFigmaCreate(snapshot);
-    } catch (planError) {
-      showNotice(planError.message || String(planError), { error: true });
+    } catch (error) {
+      setFigmaSyncToast(null);
+      showNotice(error.message || String(error), { error: true });
+    } finally {
+      setFigmaSyncing(false);
     }
   }, [
     activeFigmaLink,
     captureDocumentSnapshot,
-    createShaderInFigma,
+    chooseFigmaCreatePlan,
     figmaSyncing,
     runFigmaUpdate,
     sessionKind,
@@ -10965,7 +11051,7 @@ export default function App() {
   ]);
 
   const confirmFigmaPlan = useCallback(() => {
-    const snapshot = pendingFigmaCreate;
+    const snapshot = pendingFigmaCreate?.snapshot;
     const selected = figmaPlans.find((plan) => plan.key === figmaPlanKey);
     if (!snapshot || !selected) return;
     setPreferredFigmaPlanKey(selected.key);
@@ -11001,6 +11087,8 @@ export default function App() {
       exportFiles();
     } else if (value === "sync-figma") {
       beginFigmaSync();
+    } else if (value === "create-new-figma") {
+      beginFigmaSync(true);
     }
   }, [
     beginFigmaSync,
@@ -12005,6 +12093,7 @@ export default function App() {
         plans={figmaPlans}
         value={figmaPlanKey}
         loading={figmaSyncing}
+        replacementReason={pendingFigmaCreate?.replacementReason}
         onChange={setFigmaPlanKey}
         onCancel={() => setPendingFigmaCreate(null)}
         onConfirm={confirmFigmaPlan}
@@ -12196,8 +12285,8 @@ export default function App() {
         <fig-content padding>
           <p>
             {currentShader?.is_public
-              ? "Update the public copy with your latest source, properties, and input. Anyone with the link will see the new version."
-              : "Share this shader so others can open it, remix the source, and use the same input. Anyone with the link will be able to view it."}
+              ? "Update the published copy with your latest source, properties, and input."
+              : "Anyone with this link and access to Shader Studio can view this published version."}
           </p>
         </fig-content>
         <fig-footer>

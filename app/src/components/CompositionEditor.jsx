@@ -307,6 +307,7 @@ function PropertiesLayerRow({
   expanded = false,
   enabled = true,
   readOnly = false,
+  dragHandle = false,
   noun = "effect",
   visibility = "layer",
   control = null,
@@ -317,7 +318,13 @@ function PropertiesLayerRow({
   const hideLabel = layerToggleLabel(visibility, noun, enabled);
   const removeLabel = `Remove ${noun}`;
   return (
-    <fig-property id={id} show-trailing="" aria-label={name}>
+    <fig-property
+      id={id}
+      leading={dragHandle ? "drag" : undefined}
+      show-leading={dragHandle ? "hover" : undefined}
+      show-trailing=""
+      aria-label={name}
+    >
       {control || (
         <fig-button
           slot="input"
@@ -632,6 +639,11 @@ function ImageFillInput({
     slot.setAttribute("label", "Shader");
     const swatch = swatchBackgroundCss(shaderModePropsRef.current.thumbnailUrl);
     if (swatch) slot.setAttribute("swatch-background", swatch);
+    // The fill picker moves the slot's children into and out of its dialog.
+    // Give React a stable container that moves with the content.
+    const mount = document.createElement("div");
+    mount.style.display = "contents";
+    slot.appendChild(mount);
     host.appendChild(slot);
 
     const renderMode = () => {
@@ -651,16 +663,17 @@ function ImageFillInput({
       dialogContent?.removeAttribute("padding");
       if (dialogContent) dialogContent.style.paddingTop = "0";
       shaderModeRootRef.current?.unmount();
-      shaderModeRootRef.current = createRoot(event.detail.container);
+      shaderModeRootRef.current = createRoot(mount);
       renderMode();
     };
     host.addEventListener("modeready", onModeReady);
     return () => {
       host.removeEventListener("modeready", onModeReady);
-      shaderModeRootRef.current?.unmount();
+      const root = shaderModeRootRef.current;
       shaderModeRootRef.current = null;
       shaderModeRenderRef.current = null;
       slot.remove();
+      if (root) queueMicrotask(() => root.unmount());
     };
   }, [allowShader]);
 
@@ -1569,13 +1582,22 @@ export default function CompositionEditor({
   useEffect(() => {
     const list = effectsReorderRef.current;
     if (!list) return undefined;
+    // fig-property generates its leading icon after attribute changes. Bind it
+    // once it exists, including when a second effect makes the list reorderable.
+    queueMicrotask(() => {
+      if (!list.isConnected) return;
+      list.refresh();
+      for (const handle of list.querySelectorAll("[data-reorder-handle]")) {
+        handle.setAttribute("aria-hidden", "false");
+      }
+    });
     const onReorder = (event) => {
       const { oldIndex, newIndex } = event.detail ?? {};
       update(reorderCompositionEffects(normalized, oldIndex, newIndex));
     };
     list.addEventListener("reorder", onReorder);
     return () => list.removeEventListener("reorder", onReorder);
-  }, [normalized, update]);
+  }, [normalized, update, fillOnly]);
 
   useEffect(() => {
     const popup = propertiesPopupRef.current;
@@ -2027,6 +2049,7 @@ export default function CompositionEditor({
               ref={effectsReorderRef}
               class="composition-effect-list"
               axis="vertical"
+              handle='[slot="leading"]'
               disabled={readOnly ? "" : undefined}
               aria-label="Effects"
             >
@@ -2047,6 +2070,7 @@ export default function CompositionEditor({
                   expanded={propertiesLayerId === effect.id}
                   enabled={effect.enabled}
                   readOnly={readOnly}
+                  dragHandle={!readOnly && normalized.effects.length > 1}
                   onOpen={() => toggleLayerProperties(effect.id)}
                   onToggleVisible={() => toggleEffectVisible(effect.id)}
                   onRemove={() => removeEffect(effect.id)}

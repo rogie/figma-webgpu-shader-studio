@@ -477,7 +477,19 @@ async function setComposition(
   });
   if (!ok) throw new Error("The shader could not be rendered.");
   if (isAnimated || usesMouse || supportsAudio) host.start();
-  return { supportsAudio };
+  const shaderLayers = layers.filter((layer) => Object.keys(layer.props || {}).length > 0);
+  const layerName = (id) => {
+    const layer = [...graph.fills, ...graph.effects].find((item) => item.id === id);
+    return layer ? resolved.get(layer.shaderId)?.name : null;
+  };
+  return {
+    supportsAudio,
+    parameterLayers: shaderLayers.map((layer) => ({
+      ...layer,
+      name: layerName(layer.id),
+      apply: (values) => host.setCompositionLayerParams(layer.id, values),
+    })),
+  };
 }
 
 const embedPreviewCache = new Map();
@@ -548,10 +560,6 @@ function getPreparedEmbedPreview(route, services = {}) {
   return pending;
 }
 
-export function prefetchEmbedPreview(route) {
-  return getPreparedEmbedPreview(route);
-}
-
 async function startEmbed(
   route,
   canvas,
@@ -620,6 +628,7 @@ async function startEmbed(
   });
   intersectionObserver.observe(canvas);
   syncActivity();
+  const parameterLayers = new Map();
   const resizeObserver = viewportElement
     ? new ResizeObserver(resize)
     : null;
@@ -649,6 +658,18 @@ async function startEmbed(
   window.addEventListener("pagehide", cleanup, { once: true });
   const controller = {
     destroy: cleanup,
+    captureThumbnail(options) {
+      return host.captureThumbnailBlob(options);
+    },
+    getParameters() {
+      return [...parameterLayers.values()].map(({ id, name, props, params }) => ({ id, name, props, params }));
+    },
+    setParameter(layerId, key, value) {
+      const layer = parameterLayers.get(layerId);
+      if (!layer || !Object.hasOwn(layer.props, key)) return;
+      layer.params = { ...layer.params, [key]: value };
+      layer.apply(layer.params);
+    },
     setActive(active) {
       requestedActive = Boolean(active);
       syncActivity();
@@ -700,7 +721,11 @@ async function startEmbed(
     if (row.kind === "fill") {
       const loaded = loadModule(row.source);
       const features = mergeShaderFeatures(inferFeatures(row.source), row.features);
-      host.setParams(mergeLayerValues(loaded.props, row.parameter_values || {}));
+      const params = mergeLayerValues(loaded.props, row.parameter_values || {});
+      host.setParams(params);
+      parameterLayers.set(row.id, {
+        id: row.id, name: row.name, props: loaded.props, params, apply: (values) => host.setParams(values),
+      });
       const ok = await host.setModule(
         { setup: loaded.setup, render: loaded.render },
         {
@@ -734,6 +759,9 @@ async function startEmbed(
           },
       resources
     );
+    for (const layer of compositionResult.parameterLayers) {
+      parameterLayers.set(layer.id, { ...layer, name: layer.name || row.name });
+    }
     bindAudioGesture(
       Boolean(compositionResult?.supportsAudio || row.features?.supportsAudio),
       graph,
@@ -745,8 +773,8 @@ async function startEmbed(
   }
 }
 
-export function mountEmbedPreview(route, canvas, onError = () => {}) {
-  return startEmbed(route, canvas, onError, {}, {
+export function mountEmbedPreview(route, canvas, onError = () => {}, services = {}) {
+  return startEmbed(route, canvas, onError, services, {
     viewportElement: canvas,
     setTitle: false,
     respectDocumentVisibility: false,

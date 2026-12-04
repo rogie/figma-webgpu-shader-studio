@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  createResilientAuthStorage,
   reclaimRegenerableStorage,
 } from "./authStorage.js";
 import { DRAFTS_STORAGE_KEY } from "./draftStorage.js";
@@ -70,56 +69,4 @@ test("reclaims previews and caches without deleting user content", () => {
   assert.equal(draft.thumbnail, null);
   assert.equal(storage.getItem(LIBRARY_CACHE_KEY), null);
   assert.ok(storage.getItem(CHAT_STORAGE_KEY));
-});
-
-test("auth storage retries a session write after reclaiming space", () => {
-  const persistedDrafts = JSON.stringify([
-    {
-      id: "draft:one",
-      name: "One",
-      kind: "fill",
-      source: "shader source",
-      thumbnail: `data:image/png;base64,${"x".repeat(2000)}`,
-    },
-  ]);
-  const initial = {
-    [DRAFTS_STORAGE_KEY]: persistedDrafts,
-    [LIBRARY_CACHE_KEY]: "cached-library",
-  };
-  const initialSize = Object.entries(initial).reduce(
-    (total, [key, value]) => total + key.length + value.length,
-    0,
-  );
-  const storage = memoryStorage(initial, initialSize + 16);
-  const authStorage = createResilientAuthStorage(storage);
-
-  authStorage.setItem("sb-project-auth-token", "persisted-session");
-
-  assert.equal(
-    authStorage.getItem("sb-project-auth-token"),
-    "persisted-session",
-  );
-  assert.equal(
-    JSON.parse(storage.getItem(DRAFTS_STORAGE_KEY))[0].thumbnail,
-    null,
-  );
-  assert.equal(storage.getItem(LIBRARY_CACHE_KEY), null);
-});
-
-test("auth storage reports when user content still fills storage", () => {
-  const initial = {
-    [CHAT_STORAGE_KEY]: "x".repeat(2000),
-  };
-  const initialSize = CHAT_STORAGE_KEY.length + initial[CHAT_STORAGE_KEY].length;
-  const authStorage = createResilientAuthStorage(
-    memoryStorage(initial, initialSize),
-  );
-
-  assert.throws(
-    () => authStorage.setItem("sb-project-auth-token", "session"),
-    {
-      name: "AuthSessionStorageError",
-      code: "auth_session_storage_full",
-    },
-  );
 });

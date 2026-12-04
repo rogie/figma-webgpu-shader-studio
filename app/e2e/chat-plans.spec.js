@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { loadEnv } from "vite";
 
 test.use({ launchOptions: { args: ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] } });
 
@@ -24,9 +23,11 @@ test("a built plan stays built across windows and only completed revisions can b
   await context.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const openAIStream = url.href === origin + "/api/chat/openai";
-    if (url.origin === origin && !openAIStream) return route.continue();
-    if (!openAIStream && url.pathname !== "/functions/v1/chat") return route.abort();
+    if (url.href === origin + "/api/identity") return route.fulfill({ json: { user: null, figmaConnected: false } });
+    if (url.origin === origin && url.pathname === "/api/studio") return route.fulfill({ json: [] });
+    const chatRoute = url.href === origin + "/api/chat";
+    if (url.origin === origin && !chatRoute) return route.continue();
+    if (!chatRoute) return route.abort();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const payload = request.postDataJSON();
     if (payload.action === "list-models") {
@@ -101,13 +102,13 @@ test("an owned fill remembers its built plan in a separate browser context", asy
   const owner = "19ec130f-8bc8-40c5-86e3-774aed96f926";
   const shaderId = "c6a0055e-ca28-4659-a4af-4bdefca67d31";
   const origin = new URL(baseURL).origin;
-  const project = new URL(loadEnv("development", process.cwd()).VITE_SUPABASE_URL).hostname.split(".")[0];
   let planStatus = "unknown";
+  let planMarkdown = original;
   let committedSource = null;
   let checkpointStarted = false;
   let finishCheckpoint;
   const checkpointGate = new Promise((resolve) => { finishCheckpoint = resolve; });
-  const shader = {
+  let shader = {
     id: shaderId,
     owner_id: owner,
     kind: "fill",
@@ -119,83 +120,81 @@ test("an owned fill remembers its built plan in a separate browser context", asy
     updated_at: "2026-11-26T00:00:00Z",
     is_public: false,
   };
-  const user = { id: owner, email: "plan-test@example.com", user_metadata: {} };
-  const storageKey = `sb-${project}-auth-token`;
+  const user = { id: owner, email: "plan-test@example.com", app_metadata: { provider: "figma" }, user_metadata: {} };
+  const leaseId = "b19d07a8-6314-417c-846e-16a0612d7e55";
 
-  async function mockSupabaseFor(browserContext) {
-    await browserContext.addInitScript(({ user, storageKey }) => {
-      localStorage.setItem(storageKey, JSON.stringify({
-        access_token: "fake.plan.test",
-        refresh_token: "fixture",
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-        user,
-      }));
+  async function mockPayloadFor(browserContext) {
+    await browserContext.addInitScript(() => {
       localStorage.setItem("shader-studio.providerKeys", JSON.stringify({ openai: "test-key" }));
       localStorage.setItem("shader-studio.chatModel", JSON.stringify({ provider: "openai", id: "gpt-6.2-sol" }));
-    }, { user, storageKey });
+    });
     await browserContext.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
-      const openAIStream = url.href === origin + "/api/chat/openai";
-      if (url.origin === origin && !openAIStream) return route.continue();
-      const headers = {
-        "access-control-allow-origin": "*",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
-        "access-control-allow-headers": request.headers()["access-control-request-headers"] || "*",
-        "access-control-expose-headers": "content-range",
-      };
-      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-      const json = (body) => route.fulfill({ headers, json: body });
-      if (url.pathname === "/auth/v1/user") return json(user);
-      if (url.pathname === "/rest/v1/shaders") {
-        return json(request.headers().accept?.includes("vnd.pgrst.object") ? shader : [shader]);
-      }
-      if (url.pathname.endsWith("/rpc/shader_plan_build_status")) return json(planStatus);
-      if (url.pathname.endsWith("/rpc/claim_shader_plan_build")) {
-        if (planStatus === "building" || planStatus === "built") return json({ status: planStatus });
-        planStatus = "building";
-        return json({ status: "claimed", leaseId: "b19d07a8-6314-417c-846e-16a0612d7e55" });
-      }
-      if (url.pathname.endsWith("/rpc/release_shader_plan_build")) {
-        if (planStatus === "building") planStatus = "ready";
-        return json(null);
-      }
-      if (url.pathname.endsWith("/rpc/commit_shader_document")) {
-        const payload = request.postDataJSON();
-        const source = payload.p_document.p_source;
-        if (payload.p_plan_lease_id) {
-          expect(payload.p_document.p_checkpoint_kind).toBe("agent");
-          expect(payload.p_plan_revision).toMatch(/^[a-f0-9]{64}$/);
-          checkpointStarted = true;
-          await checkpointGate;
-          committedSource = source;
-          planStatus = "built";
+      if (url.origin !== origin) return route.abort();
+      const json = (body, status = 200) => route.fulfill({ json: body, status });
+      if (url.pathname === "/api/identity") return json({ user, figmaConnected: false });
+      if (url.pathname === "/api/studio") {
+        if (request.method() === "GET") {
+          const action = url.searchParams.get("action");
+          const id = url.searchParams.get("id");
+          if (action === "library") return json([shader]);
+          if (action === "document") return id === shaderId ? json(shader) : json({}, 404);
+          if (action === "profile") return id === owner ? json({ id: owner, display_name: "Plan fixture" }) : json({}, 404);
+          if (action === "plan-status") return json(planStatus);
+          return json([]);
         }
-        return json({ ...shader, source, state_revision: 2, versioned_state_revision: 2 });
+        const payload = request.postDataJSON();
+        if (payload.action === "plan-claim") {
+          if (planStatus === "building" || planStatus === "built") return json({ status: planStatus });
+          planStatus = "building";
+          return json({ status: "claimed", leaseId });
+        }
+        if (payload.action === "plan-release") {
+          if (planStatus === "building") planStatus = "ready";
+          return json(null);
+        }
+        if (payload.action === "commit") {
+          const source = payload.document.source;
+          if (payload.planBuild) {
+            expect(payload.checkpoint).toBe("agent");
+            expect(payload.planBuild.revision).toMatch(/^[a-f0-9]{64}$/);
+            expect(payload.planBuild.leaseId).toBe(leaseId);
+            checkpointStarted = true;
+            await checkpointGate;
+            committedSource = source;
+            planStatus = "built";
+          }
+          shader = { ...shader, source, state_revision: 2, versioned_state_revision: 2 };
+          return json(shader);
+        }
+        return json({}, 404);
       }
-      if (url.pathname.startsWith("/rest/v1/")) return json([]);
-      if (url.pathname.endsWith("/shader-plans") && url.pathname.includes("/list/")) {
-        return json([]);
+      if (url.pathname === "/api/studio/plan") {
+        expect(url.searchParams.get("ownerId")).toBe(owner);
+        expect(url.searchParams.get("id")).toBe(shaderId);
+        if (request.method() === "PUT") {
+          planMarkdown = request.postData();
+          return json({ ok: true });
+        }
+        return route.fulfill({ contentType: "text/markdown", body: planMarkdown });
       }
-      if (url.pathname.includes("/shader-plans/") && url.pathname.endsWith("/plan.md")) {
-        return route.fulfill({ headers, contentType: "text/markdown", body: original });
-      }
-      if (openAIStream || url.pathname === "/functions/v1/chat") {
+      if (url.pathname === "/api/chat") {
         const payload = request.postDataJSON();
         if (payload.action === "list-models") return json({ models: [{ id: "gpt-6.2-sol" }] });
         const text = "<summary>Will update the fill.</summary>\n<description>Subtle tones fill the canvas.</description>\n" +
           "```typescript\n// Built from the cloud plan\n" + shader.source + "\n```";
         const events = [{ type: "delta", text }, { type: "done" }];
         return route.fulfill({
-          headers, contentType: "text/event-stream",
+          contentType: "text/event-stream",
           body: events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""),
         });
       }
-      return route.abort();
+      return route.continue();
     });
   }
 
-  await mockSupabaseFor(context);
+  await mockPayloadFor(context);
   await page.goto(`/shader/${shaderId}`);
   const build = page.getByRole("button", { name: "Build plan", exact: true });
   await expect(build).toBeVisible();
@@ -206,7 +205,7 @@ test("an owned fill remembers its built plan in a separate browser context", asy
 
   const separate = await browser.newContext({ baseURL });
   try {
-    await mockSupabaseFor(separate);
+    await mockPayloadFor(separate);
     const reopened = await separate.newPage();
     await reopened.goto(`/shader/${shaderId}`);
     await expect(reopened.getByRole("button", { name: "Build plan", exact: true })).toBeDisabled();

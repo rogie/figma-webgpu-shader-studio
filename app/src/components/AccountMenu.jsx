@@ -9,9 +9,9 @@ import {
 } from "../lib/providerKeys.js";
 import { useFigMenuChange } from "../hooks/useFigMenuChange.js";
 import {
-  getFigmaAccessToken,
-  subscribeFigmaAccessToken,
-} from "../lib/figmaAccessToken.js";
+  isFigmaConnected,
+  subscribeFigmaConnection,
+} from "../lib/figmaConnection.js";
 import { FIGMA_LIBRARY_UI_ENABLED } from "../lib/figmaLibraryUi.js";
 import {
   beginFigmaOAuth,
@@ -73,11 +73,14 @@ export default function AccountMenu({
   const {
     user,
     loading,
-    configured,
+    providers,
+    mcpConfigured,
     signInWithFigma,
     signInWithGitHub,
     signOut,
   } = useAuth();
+  const canSignIn = Boolean(providers?.figma || providers?.github);
+  const providerName = providers?.figma && providers?.github ? "Figma or GitHub" : providers?.figma ? "Figma" : "GitHub";
   const authPopupRef = useRef(null);
   const settingsDialogRef = useRef(null);
   const settingsAnchorRef = useRef(null);
@@ -94,12 +97,8 @@ export default function AccountMenu({
     /** @type {"" | "figma" | "github"} */ ("")
   );
   const [error, setError] = useState("");
-  const [openaiKey, setOpenaiKey] = useState(() => getProviderKeys().openai);
-  const [anthropicKey, setAnthropicKey] = useState(
-    () => getProviderKeys().anthropic
-  );
-  const [geminiKey, setGeminiKey] = useState(() => getProviderKeys().gemini);
-  const [grokKey, setGrokKey] = useState(() => getProviderKeys().grok);
+  const [savedProviderKeys, setSavedProviderKeys] = useState(getProviderKeys);
+  const [providerKeyEdits, setProviderKeyEdits] = useState({});
   const [pixelRatioMode, setPixelRatioMode] = useState(
     readPreviewPixelRatioMode
   );
@@ -107,7 +106,7 @@ export default function AccountMenu({
     readExperimentalAudio
   );
   const [figmaConnected, setFigmaConnected] = useState(
-    () => Boolean(getFigmaAccessToken())
+    () => isFigmaConnected()
   );
   const [figmaTestState, setFigmaTestState] = useState(
     /** @type {"idle" | "testing" | "ok" | "error"} */ ("idle")
@@ -118,12 +117,30 @@ export default function AccountMenu({
     accountDisplayName(user)
   );
   const [handle, setHandle] = useState("");
+  const [savedProfile, setSavedProfile] = useState(null);
   const [handleChecking, setHandleChecking] = useState(false);
   const handleCheckRef = useRef(0);
   const [handleAvailable, setHandleAvailable] = useState(null);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [settingsError, setSettingsError] = useState("");
+
+  const changedProviderKeys = Object.fromEntries(
+    Object.entries(providerKeyEdits).filter(
+      ([provider, key]) => key.trim() !== savedProviderKeys[provider].trim()
+    )
+  );
+  const providerKeysChanged = Object.keys(changedProviderKeys).length > 0;
+  const profileName = displayName.trim();
+  const shouldSaveProfile = Boolean(
+    user && profileName && !profileHandleError(handle) && handleAvailable !== false &&
+    (profileName !== savedProfile?.display_name || handle !== savedProfile?.handle)
+  );
+
+  const editProviderKey = (provider, value) => {
+    setSettingsSaved(false);
+    setProviderKeyEdits((edits) => ({ ...edits, [provider]: value }));
+  };
 
   const setSettingsOpen = (next) => {
     onSettingsOpenChange?.(next);
@@ -137,11 +154,7 @@ export default function AccountMenu({
 
   useEffect(() => {
     return subscribeProviderKeys(() => {
-      const keys = getProviderKeys();
-      setOpenaiKey(keys.openai);
-      setAnthropicKey(keys.anthropic);
-      setGeminiKey(keys.gemini);
-      setGrokKey(keys.grok);
+      setSavedProviderKeys(getProviderKeys());
     });
   }, []);
 
@@ -157,14 +170,15 @@ export default function AccountMenu({
 
   useEffect(() => {
     if (!FIGMA_LIBRARY_UI_ENABLED) return undefined;
-    return subscribeFigmaAccessToken(() => {
-      setFigmaConnected(Boolean(getFigmaAccessToken()));
+    return subscribeFigmaConnection(() => {
+      setFigmaConnected(isFigmaConnected());
     });
   }, []);
 
   useEffect(() => {
     handleCheckRef.current += 1;
     setHandleChecking(false);
+    setSavedProfile(null);
     if (!user) {
       setDisplayName("");
       setHandle("");
@@ -178,6 +192,7 @@ export default function AccountMenu({
     getProfile(user.id)
       .then((profile) => {
         if (!cancelled && profile?.display_name) {
+          setSavedProfile(profile);
           setDisplayName(profile.display_name);
           setHandle(profile.handle || "");
           setHandleAvailable(profile.handle ? true : null);
@@ -209,13 +224,20 @@ export default function AccountMenu({
   useEffect(() => {
     const popup = settingsDialogRef.current;
     if (!popup) return;
+    const syncDismissal = (event) => {
+      if (event.target === popup && event.detail.state === "closed") {
+        onSettingsOpenChange?.(false);
+      }
+    };
+    popup.addEventListener("fig-popup-lifecycle", syncDismissal);
     if (settingsOpen) {
       popup.anchor = settingsAnchorRef.current;
       popup.open = true;
     } else {
       popup.open = false;
     }
-  }, [settingsOpen]);
+    return () => popup.removeEventListener("fig-popup-lifecycle", syncDismissal);
+  }, [settingsOpen, onSettingsOpenChange]);
 
   useEffect(() => {
     const control = themeControlRef.current;
@@ -283,29 +305,29 @@ export default function AccountMenu({
 
   const saveSettings = async () => {
     setSettingsSaving(true);
-    setSettingsError("");
+    if (shouldSaveProfile) setSettingsError("");
+    let savedKeys = false;
     try {
-      if (user) {
-        const name = displayName.trim();
-        if (!name) throw new Error("Display name is required.");
+      if (!user || providerKeysChanged) {
+        setProviderKeys(changedProviderKeys);
+        setProviderKeyEdits({});
+        savedKeys = providerKeysChanged;
+      }
+      if (shouldSaveProfile) {
         const profile = await saveProfile(user.id, {
-          displayName: name,
+          displayName: profileName,
           handle,
         });
+        setSavedProfile(profile);
         setDisplayName(profile.display_name);
         setHandle(profile.handle);
         onProfileChange?.(profile.display_name, profile);
       }
-      setProviderKeys({
-        openai: openaiKey,
-        anthropic: anthropicKey,
-        gemini: geminiKey,
-        grok: grokKey,
-      });
       setSettingsSaved(true);
       window.setTimeout(() => setSettingsSaved(false), 2000);
     } catch (saveError) {
-      const message = saveError.message || String(saveError);
+      const error = saveError.message || String(saveError);
+      const message = savedKeys ? `API keys saved on this device. ${error}` : error;
       if (saveError.code === "23505") setSettingsError(message);
       else onNotice?.(message, { error: true });
     } finally {
@@ -369,12 +391,19 @@ export default function AccountMenu({
     }
   };
 
-  const removeFigmaConnection = () => {
-    figmaActionRef.current += 1;
-    disconnectFigma();
-    setFigmaConnected(false);
-    setFigmaTestState("idle");
-    setFigmaTestMessage("Figma disconnected from this device.");
+  const removeFigmaConnection = async () => {
+    const actionId = ++figmaActionRef.current;
+    setFigmaTestState("testing");
+    try {
+      await disconnectFigma();
+      if (actionId !== figmaActionRef.current) return;
+      setFigmaTestState("idle");
+      setFigmaTestMessage("Figma disconnected.");
+    } catch (disconnectError) {
+      if (actionId !== figmaActionRef.current) return;
+      setFigmaTestState("error");
+      setFigmaTestMessage(disconnectError.message || String(disconnectError));
+    }
   };
 
   const accountName =
@@ -394,7 +423,7 @@ export default function AccountMenu({
           <fig-button
             type="button"
             variant="ghost"
-            disabled={loading || !configured ? "" : undefined}
+            disabled={loading || !canSignIn ? "" : undefined}
             onClick={() => onOpenChange(true)}
           >
             Sign in
@@ -460,7 +489,7 @@ export default function AccountMenu({
             <fig-menu-item value="settings">Settings</fig-menu-item>
             <fig-menu-item
               value="login"
-              disabled={!configured ? "" : undefined}
+              disabled={!canSignIn ? "" : undefined}
             >
               Sign in
             </fig-menu-item>
@@ -487,32 +516,30 @@ export default function AccountMenu({
           <h3>Sign in</h3>
         </fig-header>
         <fig-content>
-          <p>
-            Use a Figma or GitHub account with a verified @figma.com email.
-          </p>
+          <p>{canSignIn ? `Use a ${providerName} account with a verified @figma.com email.` : "Sign-in is unavailable in this environment."}</p>
           {error && <p className="form-message error">{error}</p>}
         </fig-content>
         <fig-footer borderless="">
-          <fig-button
+          {providers?.figma && <fig-button
             type="button"
             variant="primary"
-            disabled={sending || !configured ? "" : undefined}
+            disabled={sending ? "" : undefined}
             onClick={() => {
               signIn("figma").catch(() => {});
             }}
           >
             {sending === "figma" ? "Connecting…" : "Sign in with Figma"}
-          </fig-button>
-          <fig-button
+          </fig-button>}
+          {providers?.github && <fig-button
             type="button"
             variant="secondary"
-            disabled={sending || !configured ? "" : undefined}
+            disabled={sending ? "" : undefined}
             onClick={() => {
               signIn("github").catch(() => {});
             }}
           >
             {sending === "github" ? "Connecting…" : "Sign in with GitHub"}
-          </fig-button>
+          </fig-button>}
         </fig-footer>
       </dialog>
       <dialog
@@ -524,8 +551,6 @@ export default function AccountMenu({
         variant="popover"
         popover="manual"
         closedby="any"
-        onClose={() => setSettingsOpen(false)}
-        onCancel={() => setSettingsOpen(false)}
       >
         <fig-header>
           <h3>Settings</h3>
@@ -669,10 +694,10 @@ export default function AccountMenu({
               <fig-input-text
                 type="password"
                 full=""
-                value={openaiKey}
+                value={providerKeyEdits.openai ?? savedProviderKeys.openai}
                 placeholder="sk-…"
                 autocomplete="off"
-                onInput={(event) => setOpenaiKey(event.target.value)}
+                onInput={(event) => editProviderKey("openai", event.target.value)}
                 dangerouslySetInnerHTML={{ __html: "" }}
               />
             </fig-field>
@@ -681,10 +706,10 @@ export default function AccountMenu({
               <fig-input-text
                 type="password"
                 full=""
-                value={anthropicKey}
+                value={providerKeyEdits.anthropic ?? savedProviderKeys.anthropic}
                 placeholder="sk-ant-…"
                 autocomplete="off"
-                onInput={(event) => setAnthropicKey(event.target.value)}
+                onInput={(event) => editProviderKey("anthropic", event.target.value)}
                 dangerouslySetInnerHTML={{ __html: "" }}
               />
             </fig-field>
@@ -693,10 +718,10 @@ export default function AccountMenu({
               <fig-input-text
                 type="password"
                 full=""
-                value={geminiKey}
+                value={providerKeyEdits.gemini ?? savedProviderKeys.gemini}
                 placeholder="AIza…"
                 autocomplete="off"
-                onInput={(event) => setGeminiKey(event.target.value)}
+                onInput={(event) => editProviderKey("gemini", event.target.value)}
                 dangerouslySetInnerHTML={{ __html: "" }}
               />
             </fig-field>
@@ -705,16 +730,16 @@ export default function AccountMenu({
               <fig-input-text
                 type="password"
                 full=""
-                value={grokKey}
+                value={providerKeyEdits.grok ?? savedProviderKeys.grok}
                 placeholder="xai-…"
                 autocomplete="off"
-                onInput={(event) => setGrokKey(event.target.value)}
+                onInput={(event) => editProviderKey("grok", event.target.value)}
                 dangerouslySetInnerHTML={{ __html: "" }}
               />
             </fig-field>
           </fig-group>
 
-          {FIGMA_LIBRARY_UI_ENABLED && (
+          {FIGMA_LIBRARY_UI_ENABLED && user && (mcpConfigured || figmaConnected) && (
             <fig-group name="Figma MCP" collapsible="" open="">
               <p>
                 Connect with OAuth to browse and import your Figma shader effects
@@ -738,6 +763,7 @@ export default function AccountMenu({
                     <fig-button
                       type="button"
                       variant="destructiveSecondary"
+                      disabled={figmaTestState === "testing" ? "" : undefined}
                       onClick={removeFigmaConnection}
                     >
                       Disconnect
@@ -780,12 +806,7 @@ export default function AccountMenu({
             type="button"
             variant="primary"
             disabled={
-              settingsSaving ||
-              handleAvailable === false ||
-              (user &&
-                (!displayName.trim() ||
-                  !handle.trim() ||
-                  Boolean(profileHandleError(handle))))
+              settingsSaving || (user && !shouldSaveProfile && !providerKeysChanged)
                 ? ""
                 : undefined
             }

@@ -1,523 +1,109 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
-import { createServer } from "vite";
+import test from "node:test";
+import {
+  commitShaderDocument, contentAddressedAssetPath, getShaderMaybe, getShadersByIds, getThumbnailUrls,
+  listShaderVersions, restoreShaderVersion, updateShader, uploadAsset,
+} from "./shaders.js";
 
-const vite = await createServer({
-  logLevel: "silent",
-  server: { middlewareMode: true },
-});
-after(() => vite.close());
+const id = "a3123ec7-ce44-4d00-b0e8-623fa7920611";
+const owner = "946c997d-241a-47d2-840b-c55eafd32bc7";
+const json = (body, status = 200) => Response.json(body, { status });
 
-const {
-  SHADER_DOCUMENT_COLUMNS,
-  SHADER_LIBRARY_COLUMNS,
-  buildSaveShaderStateRpcArgs,
-  commitShaderDocument,
-  contentAddressedAssetPath,
-  getShader,
-  getShaderMaybe,
-  getShadersByIds,
-  getThumbnailUrls,
-  listPublicShaderGraphs,
-  listShaders,
-  updateShader,
-  uploadAsset,
-} = await vite.ssrLoadModule("/src/services/shaders.js");
-
-function updateClient(data) {
+function mockFetch(context, respond) {
+  const original = globalThis.fetch;
   const calls = [];
-  const query = {
-    eq(column, value) {
-      calls.push(["eq", column, value]);
-      return query;
-    },
-    select() {
-      calls.push(["select"]);
-      return query;
-    },
-    async maybeSingle() {
-      calls.push(["maybeSingle"]);
-      return { data, error: null };
-    },
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input, "https://studio.example");
+    calls.push({ url, init });
+    return respond(url, init);
   };
-  return {
-    calls,
-    from(table) {
-      calls.push(["from", table]);
-      return {
-        update(payload) {
-          calls.push(["update", payload]);
-          return query;
-        },
-      };
-    },
-  };
+  context.after(() => { globalThis.fetch = original; });
+  return calls;
 }
 
 test("content-addressed asset paths are immutable and role-scoped", async () => {
-  const cryptoApi = {
-    subtle: {
-      async digest(_algorithm, buffer) {
-        const bytes = new Uint8Array(buffer);
-        const digest = new Uint8Array(32);
-        digest.fill(bytes.reduce((sum, byte) => (sum + byte) % 256, 0));
-        return digest.buffer;
-      },
-    },
-  };
-  const input = {
-    ownerId: "owner",
-    shaderId: "shader",
-    role: "fill/photo",
-    blob: new Blob(["pixels"], { type: "image/png" }),
-    fileName: "photo.png",
-    contentType: "image/png",
-    cryptoApi,
-  };
-  const first = await contentAddressedAssetPath(input);
-  const second = await contentAddressedAssetPath(input);
-  const changed = await contentAddressedAssetPath({
-    ...input,
-    blob: new Blob(["different"], { type: "image/png" }),
-  });
-
-  assert.equal(first, second);
-  assert.match(
-    first,
-    /^owner\/shader\/assets\/fill-photo-[a-f0-9]{64}\.png$/,
-  );
-  assert.notEqual(first, changed);
+  const input = { ownerId: owner, shaderId: id, role: "fill/photo", blob: new Blob(["pixels"]), contentType: "image/png" };
+  const path = await contentAddressedAssetPath(input);
+  assert.match(path, new RegExp(`^${owner}/${id}/assets/fill-photo-[a-f0-9]{64}\\.png$`));
+  assert.equal(path, await contentAddressedAssetPath(input));
+  assert.notEqual(path, await contentAddressedAssetPath({ ...input, blob: new Blob(["different"]) }));
 });
 
-test("an idempotent immutable upload accepts an existing object", async () => {
-  const calls = [];
-  const client = {
-    storage: {
-      from(bucket) {
-        calls.push(["from", bucket]);
-        return {
-          async upload(path, _blob, options) {
-            calls.push(["upload", path, options]);
-            return {
-              data: null,
-              error: { statusCode: "409", message: "The resource already exists" },
-            };
-          },
-        };
-      },
-    },
-  };
-  const cryptoApi = {
-    subtle: {
-      async digest() {
-        return new Uint8Array(32).fill(1).buffer;
-      },
-    },
-  };
-
-  const path = await uploadAsset({
-    ownerId: "owner",
-    shaderId: "shader",
-    role: "input",
-    blob: new Blob(["pixels"], { type: "image/png" }),
-    fileName: "photo.png",
-    contentType: "image/png",
-    cryptoApi,
-    client,
-  });
-
-  assert.match(path, /^owner\/shader\/assets\/input-[a-f0-9]{64}\.png$/);
-  assert.equal(calls[0][1], "shader-assets");
-  assert.equal(calls[1][2].upsert, false);
+test("small uploads send the bytes and immutable path to Payload", async (context) => {
+  const calls = mockFetch(context, (url) => json({ path: url.searchParams.get("path") }));
+  const blob = new Blob(["image"], { type: "image/png" });
+  const path = await uploadAsset({ ownerId: owner, shaderId: id, role: "input", blob, fileName: "demo.png" });
+  assert.equal(calls[0].url.pathname, "/api/studio/media");
+  assert.equal(calls[0].url.searchParams.get("id"), id);
+  assert.equal(calls[0].url.searchParams.get("ownerId"), owner);
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, blob);
+  assert.match(path, /\/assets\/input-[a-f0-9]{64}\.png$/);
 });
 
-test("thumbnail URLs are public and stable only for public bucket rows", async () => {
-  const calls = [];
-  const client = {
-    storage: {
-      from(bucket) {
-        return {
-          getPublicUrl(path) {
-            calls.push(["public", bucket, path]);
-            return { data: { publicUrl: `https://cdn.test/${path}` } };
-          },
-          async createSignedUrls(paths, expiresIn) {
-            calls.push(["signed", bucket, paths, expiresIn]);
-            return {
-              data: paths.map((path) => ({
-                path,
-                signedUrl: `https://signed.test/${path}`,
-              })),
-              error: null,
-            };
-          },
-        };
-      },
-    },
-  };
-
-  const urls = await getThumbnailUrls(
-    [
-      {
-        id: "public",
-        thumbnail_bucket: "shader-thumbnails",
-        thumbnail_path: "owner/public/assets/thumbnail-a.webp",
-        thumbnail_small_path: "owner/public/assets/thumbnail-small-b.webp",
-      },
-      {
-        id: "private",
-        thumbnail_bucket: "shader-assets",
-        thumbnail_path: "owner/private/assets/thumbnail-c.webp",
-      },
-    ],
-    { client },
-  );
-
-  assert.equal(
-    urls.full.public,
-    "https://cdn.test/owner/public/assets/thumbnail-a.webp",
-  );
-  assert.equal(
-    urls.small.public,
-    "https://cdn.test/owner/public/assets/thumbnail-small-b.webp",
-  );
-  assert.equal(
-    urls.full.private,
-    "https://signed.test/owner/private/assets/thumbnail-c.webp",
-  );
-  assert.equal(calls.filter(([kind]) => kind === "signed").length, 1);
-});
-
-test("buildSaveShaderStateRpcArgs includes complete visual state", () => {
-  assert.deepEqual(
-    buildSaveShaderStateRpcArgs({
-      shaderId: "shader-1",
-      expectedStateRevision: 7,
-      source: "export default class Shader {}",
-      kind: "composition",
-      parameterValues: { amount: 0.5 },
-      features: { isAnimated: true },
-      composition: { fills: [{ id: "fill-1" }] },
-      inputPath: "owner/shader-1/assets/input.png",
-      inputName: "input.png",
-      inputMimeType: "image/png",
-      dependencySnapshots: {},
-      checkpointDependencySnapshots: {
-        "dependency-1": { source: "export default class Fill {}" },
-      },
-      checkpointKind: "manual",
-      summary: "Pinned dependency",
-    }),
-    {
-      p_shader_id: "shader-1",
-      p_expected_state_revision: 7,
-      p_source: "export default class Shader {}",
-      p_kind: "composition",
-      p_parameter_values: { amount: 0.5 },
-      p_features: { isAnimated: true },
-      p_checkpoint_kind: "manual",
-      p_summary: "Pinned dependency",
-      p_composition: { fills: [{ id: "fill-1" }] },
-      p_input_path: "owner/shader-1/assets/input.png",
-      p_input_name: "input.png",
-      p_input_mime_type: "image/png",
-      p_dependency_snapshots: {},
-      p_checkpoint_dependency_snapshots: {
-        "dependency-1": { source: "export default class Fill {}" },
-      },
-      p_input_fields_present: true,
+test("large uploads use the signed PUT without sending app credentials", async (context) => {
+  const calls = mockFetch(context, (url, init) => {
+    const action = url.searchParams.get("action");
+    if (action === "start") return json({ receipt: "receipt", upload: { method: "PUT", url: "https://storage.example/signed", headers: { "Content-Type": "video/mp4" } } });
+    if (url.hostname === "storage.example") return new Response(null, { status: 200 });
+    if (action === "finish") {
+      assert.deepEqual(JSON.parse(init.body), { receipt: "receipt" });
+      return json({ path: "saved" });
     }
-  );
-});
-
-test("buildSaveShaderStateRpcArgs preserves omitted optional state", () => {
-  const args = buildSaveShaderStateRpcArgs({
-    shaderId: "shader-1",
-    source: "source",
-    kind: "effect",
+    throw new Error("Unexpected media request");
   });
-
-  assert.equal(args.p_expected_state_revision, null);
-  assert.deepEqual(args.p_parameter_values, {});
-  assert.deepEqual(args.p_features, {});
-  assert.deepEqual(args.p_composition, {});
-  assert.equal(args.p_input_path, null);
-  assert.equal(args.p_input_name, null);
-  assert.equal(args.p_input_mime_type, null);
-  assert.equal(args.p_dependency_snapshots, null);
-  assert.equal(args.p_checkpoint_dependency_snapshots, null);
-  assert.equal(args.p_input_fields_present, false);
+  const blob = new Blob([new Uint8Array(600_000)], { type: "video/mp4" });
+  assert.equal(await uploadAsset({ ownerId: owner, shaderId: id, role: "fill", blob, fileName: "demo.mp4" }), "saved");
+  assert.equal(JSON.parse(calls[0].init.body).byteLength, blob.size);
+  assert.equal(calls[1].init.credentials, "omit");
 });
 
-test("buildSaveShaderStateRpcArgs distinguishes an explicit media clear", () => {
-  const args = buildSaveShaderStateRpcArgs({
-    shaderId: "shader-1",
-    source: "source",
-    kind: "effect",
-    inputPath: null,
-    inputName: null,
-    inputMimeType: null,
-    dependencySnapshots: {},
-  });
-
-  assert.equal(args.p_input_fields_present, true);
-  assert.equal(args.p_input_path, null);
-  assert.equal(args.p_input_name, null);
-  assert.equal(args.p_input_mime_type, null);
-  assert.deepEqual(args.p_dependency_snapshots, {});
-});
-
-function shaderReadClient({
-  shader = null,
-  shaders = null,
-  profiles = [],
-  profileError = null,
-}) {
-  const calls = [];
-  const shaderQuery = {
-    select(columns) {
-      calls.push(["select", columns]);
-      return shaderQuery;
-    },
-    eq(column, value) {
-      calls.push(["eq", column, value]);
-      return shaderQuery;
-    },
-    order() {
-      return shaderQuery;
-    },
-    limit() {
-      return Promise.resolve({
-        data: shaders ?? (shader ? [shader] : []),
-        error: null,
-      });
-    },
-    async range(first, last) {
-      calls.push(["range", first, last]);
-      return { data: (shaders || []).slice(first, last + 1), error: null };
-    },
-    in() {
-      return Promise.resolve({
-        data: shaders ?? (shader ? [shader] : []),
-        error: null,
-      });
-    },
-    async single() {
-      return { data: shader, error: null };
-    },
-    async maybeSingle() {
-      return { data: shader, error: null };
-    },
-  };
-  return {
-    calls,
-    from(table) {
-      calls.push(["from", table]);
-      if (table === "shaders") return shaderQuery;
-      return {
-        select() {
-          return {
-            async in() {
-              return { data: profiles, error: profileError };
-            },
-          };
-        },
-      };
-    },
-  };
-}
-
-test("getShader attaches the public author profile for logged-out viewers", async () => {
-  const client = shaderReadClient({
-    shader: { id: "shader-1", owner_id: "owner-1", name: "CRT (1P)" },
-    profiles: [
-      {
-        id: "owner-1",
-        display_name: "rogie",
-        avatar_url: "https://avatars.githubusercontent.com/u/1577835?v=4",
-        handle: "rogie",
-      },
-    ],
-  });
-
-  const loaded = await getShader("shader-1", { client });
-
-  assert.equal(loaded.author_name, "rogie");
-  assert.equal(
-    loaded.author_avatar_url,
-    "https://avatars.githubusercontent.com/u/1577835?v=4",
-  );
-  assert.equal(loaded.author_handle, "rogie");
-  assert.deepEqual(
-    client.calls.filter((call) => call[0] === "from"),
-    [
-      ["from", "shaders"],
-      ["from", "profiles"],
-    ],
-  );
-});
-
-test("getShaderMaybe leaves a missing shader as null", async () => {
-  const client = shaderReadClient({ shader: null });
-  const loaded = await getShaderMaybe("missing", { client });
-  assert.equal(loaded, null);
-  assert.deepEqual(
-    client.calls.filter((call) => call[0] === "from"),
-    [["from", "shaders"]],
-  );
-});
-
-test("getShadersByIds attaches author profiles to each shader", async () => {
-  const client = shaderReadClient({
-    shaders: [
-      { id: "shader-1", owner_id: "owner-1" },
-      { id: "shader-2", owner_id: "owner-2" },
-    ],
-    profiles: [
-      {
-        id: "owner-1",
-        display_name: "rogie",
-        avatar_url: "https://example.com/rogie.png",
-        handle: "rogie",
-      },
-      {
-        id: "owner-2",
-        display_name: "other",
-        avatar_url: "https://example.com/other.png",
-        handle: "other",
-      },
-    ],
-  });
-
-  const loaded = await getShadersByIds(["shader-1", "shader-2"], { client });
-  assert.equal(loaded[0].author_name, "rogie");
-  assert.equal(loaded[1].author_avatar_url, "https://example.com/other.png");
-  assert.equal(
-    client.calls.find((call) => call[0] === "select")[1],
-    SHADER_DOCUMENT_COLUMNS,
-  );
-});
-
-test("listShaders omits source, composition, and dependency snapshots", async () => {
-  const client = shaderReadClient({
-    shaders: [{ id: "shader-1", owner_id: "owner-1" }],
-    profiles: [
-      {
-        id: "owner-1",
-        display_name: "rogie",
-        avatar_url: null,
-        handle: "rogie",
-      },
-    ],
-  });
-
-  await listShaders({ client });
-  const columns = client.calls.find((call) => call[0] === "select")[1];
-  assert.equal(columns, SHADER_LIBRARY_COLUMNS);
-  assert.equal(columns.includes("source"), false);
-  assert.equal(columns.includes("composition"), false);
-  assert.equal(columns.includes("dependency_snapshots"), false);
-  assert.equal(columns.includes("parameter_values"), false);
-});
-
-test("listPublicShaderGraphs loads only public composition refs", async () => {
-  const client = shaderReadClient({
-    shaders: [{ id: "parent", name: "CRT", kind: "composition", is_public: true }],
-  });
-  await listPublicShaderGraphs({ client });
-  assert.deepEqual(
-    client.calls.filter((call) => call[0] === "eq"),
-    [["eq", "is_public", true]],
-  );
-  assert.match(
-    client.calls.find((call) => call[0] === "select")[1],
-    /composition/,
-  );
-  assert.equal(
-    client.calls.find((call) => call[0] === "select")[1].includes("source"),
-    false,
-  );
-});
-
-test("listPublicShaderGraphs includes references after the first page", async () => {
-  const shaders = Array.from({ length: 501 }, (_, id) => ({ id }));
-  const client = shaderReadClient({ shaders });
-  assert.deepEqual(await listPublicShaderGraphs({ client }), shaders);
-  assert.deepEqual(client.calls.filter(([operation]) => operation === "range"), [
-    ["range", 0, 499],
-    ["range", 500, 999],
+test("published thumbnails use snapshot authorization and private thumbnails use their owner session", async () => {
+  const urls = await getThumbnailUrls([
+    { id, is_public: true, thumbnail_path: "public.webp", thumbnail_bucket: "shader-thumbnails" },
+    { id: owner, is_public: false, thumbnail_path: "private.webp" },
   ]);
+  assert.equal(new URL(urls.full[id], "https://studio.example").searchParams.get("id"), id);
+  assert.equal(new URL(urls.full[owner], "https://studio.example").searchParams.get("id"), null);
+  assert.equal(urls.full[id], urls.small[id]);
 });
 
-test("getShader fetches the visual document instead of select *", async () => {
-  const client = shaderReadClient({
-    shader: { id: "shader-1", owner_id: "owner-1" },
-    profiles: [],
+test("commit forwards full visual state, checkpoint pins, and plan lease", async (context) => {
+  const calls = mockFetch(context, () => json({ id }));
+  const pins = { "cloud:example": { source: "pinned" } };
+  const composition = { fills: [{ id: "one" }], effects: [] };
+  await commitShaderDocument({
+    shaderId: id, expectedStateRevision: 3, expectedUpdatedAt: "now", kind: "composition", composition,
+    dependencySnapshots: pins, checkpointDependencySnapshots: pins, checkpointKind: "manual",
+    inputPath: null, metadata: { name: "New", is_public: false }, planBuild: { revision: "current", leaseId: "lease" },
   });
-  await getShader("shader-1", { client });
-  assert.equal(
-    client.calls.find((call) => call[0] === "select")[1],
-    SHADER_DOCUMENT_COLUMNS,
-  );
+  const data = JSON.parse(calls[0].init.body);
+  assert.equal(data.action, "commit");
+  assert.equal(data.expected, 3);
+  assert.equal(data.expectedUpdatedAt, "now");
+  assert.equal(data.checkpoint, "manual");
+  assert.deepEqual(data.document.composition, composition);
+  assert.deepEqual(data.document.dependency_snapshots, pins);
+  assert.deepEqual(data.checkpointDependencySnapshots, pins);
+  assert.equal(data.document.input_path, null);
+  assert.deepEqual(data.planBuild, { revision: "current", leaseId: "lease" });
 });
 
-test("metadata updates reject an intervening visual state revision", async () => {
-  const successClient = updateClient({
-    id: "shader-1",
-    state_revision: 8,
-    name: "Renamed",
-  });
-  const saved = await updateShader(
-    "shader-1",
-    { name: "Renamed" },
-    { expectedStateRevision: 8, client: successClient },
-  );
-  assert.equal(saved.name, "Renamed");
-  assert.deepEqual(
-    successClient.calls.filter((call) => call[0] === "eq"),
-    [
-      ["eq", "id", "shader-1"],
-      ["eq", "state_revision", 8],
-    ],
-  );
-
-  const conflictClient = updateClient(null);
-  await assert.rejects(
-    updateShader(
-      "shader-1",
-      { name: "Stale rename" },
-      { expectedStateRevision: 8, client: conflictClient },
-    ),
-    (error) =>
-      error.code === "40001" && error.message === "shader_state_conflict",
-  );
+test("metadata and restore preserve stale-state errors", async (context) => {
+  const calls = mockFetch(context, () => json({ error: "shader_state_conflict", code: "40001" }, 409));
+  const conflict = (error) => error.status === 409 && error.code === "40001";
+  await assert.rejects(updateShader(id, { name: "New" }, { expectedStateRevision: 3 }), conflict);
+  await assert.rejects(restoreShaderVersion({ shaderId: id, versionId: "saved", expectedStateRevision: 4 }), conflict);
+  assert.deepEqual(calls.map(({ init }) => JSON.parse(init.body).expected), [3, 4]);
 });
 
-test("document commit sends the checkpoint and build receipt with the metadata", async () => {
-  const calls = [];
-  const client = {
-    async rpc(name, args) {
-      calls.push({ name, args });
-      return { data: { state_revision: 4 }, error: null };
-    },
-  };
-  const saved = await commitShaderDocument({
-    shaderId: "shader",
-    expectedStateRevision: 3,
-    expectedUpdatedAt: "2026-11-26T01:00:00Z",
-    source: "updated shader",
-    kind: "fill",
-    checkpointKind: "agent",
-    metadata: { name: "Updated" },
-    planBuild: { revision: "a".repeat(64), leaseId: "leased" },
-    client,
-  });
-  assert.equal(saved.state_revision, 4);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].name, "commit_shader_document");
-  assert.equal(calls[0].args.p_document.p_checkpoint_kind, "agent");
-  assert.equal(calls[0].args.p_plan_revision, "a".repeat(64));
-  assert.equal(calls[0].args.p_plan_lease_id, "leased");
-  assert.equal(calls[0].args.p_expected_updated_at, "2026-11-26T01:00:00Z");
-  assert.deepEqual(calls[0].args.p_metadata, { name: "Updated" });
+test("missing documents return null and dependencies use repeated ID parameters", async (context) => {
+  const calls = mockFetch(context, (url) => url.searchParams.get("action") === "document" ? json({ error: "Unavailable" }, 404) : json([]));
+  assert.equal(await getShaderMaybe(id), null);
+  assert.equal(await getShaderMaybe("draft:one"), null);
+  await getShadersByIds([id, id, owner]);
+  await listShaderVersions(id, { beforeVersion: 5, limit: 4 });
+  assert.deepEqual(calls[1].url.searchParams.getAll("id"), [id, owner]);
+  assert.equal(calls[2].url.searchParams.get("before"), "5");
+  assert.equal(calls[2].url.searchParams.get("limit"), "4");
 });

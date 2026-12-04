@@ -1,0 +1,7 @@
+/.next/
+/next-env.d.ts
+/src/payload-types.ts
+/*.tsbuildinfo
+/lambda.zip
+/public/pilot-renderer/
+/public/studio/

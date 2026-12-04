@@ -57,7 +57,10 @@ test("library rail restores from session cache before revalidation", async ({
     cache,
   );
 
-  await page.route("**/rest/v1/shaders*", async (route) => {
+  await page.route("**/api/identity", (route) =>
+    route.fulfill({ json: { user: null, configured: true, figmaConnected: false } }),
+  );
+  await page.route("**/api/studio?action=library*", async (route) => {
     listingRequests += 1;
     await listingGate;
     await route.fulfill({
@@ -67,14 +70,6 @@ test("library rail restores from session cache before revalidation", async ({
       body: JSON.stringify([row]),
     });
   });
-  await page.route("**/rest/v1/profiles*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: "[]",
-    }),
-  );
-
   await page.goto("/dither");
   const choice = page.locator('nav.app-nav fig-choice[value="cloud:cached-shader"]');
   await expect(choice).toHaveCount(1);
@@ -90,4 +85,34 @@ test("library rail restores from session cache before revalidation", async ({
 
   await expect(choice).toHaveAttribute("data-cache-identity", "preserved");
   await expect(image).toHaveAttribute("src", thumbnail);
+});
+
+test("the library requests shader source when a card preview is opened", async ({ page }) => {
+  const shader = {
+    id: "6ef85e50-f9a0-43f1-83b8-2df47cf7f691",
+    name: "Preview on demand",
+    kind: "effect",
+    is_public: true,
+  };
+  let sourceRequests = 0;
+  await page.route("**/api/identity", (route) =>
+    route.fulfill({ json: { user: null, configured: true, figmaConnected: false } }),
+  );
+  await page.route("**/api/studio?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get("action") === "library") return route.fulfill({ json: [shader] });
+    if (query.get("action") === "document" && query.get("id") === shader.id) {
+      sourceRequests += 1;
+      return route.fulfill({ json: { ...shader, source: "export function render() {}" } });
+    }
+    return route.fulfill({ json: [] });
+  });
+
+  await page.goto("/");
+  const card = page.locator("fig-card.shader-card").filter({ hasText: shader.name });
+  await expect(card).toBeVisible();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(sourceRequests).toBe(0);
+  await card.hover();
+  await expect.poll(() => sourceRequests).toBe(1);
 });

@@ -20,8 +20,8 @@ import {
   loadChatThreads,
   saveChatThreads,
 } from "../src/lib/chatThreads.js";
-import { anthropicOutputConfig } from "../../supabase/functions/chat/anthropic.ts";
-import { buildSystemPrompt } from "../../supabase/functions/chat/prompt.ts";
+import { anthropicOutputConfig } from "../../payload-pilot/src/chat/anthropic.ts";
+import { buildSystemPrompt } from "../../payload-pilot/src/chat/prompt.ts";
 
 test("building a saved plan rechecks old assumptions with current skills", () => {
   const plan = "# Cloth\n\nUse the hover fallback if the target lacks press input.";

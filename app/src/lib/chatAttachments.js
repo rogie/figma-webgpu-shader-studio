@@ -1,4 +1,4 @@
-/** Max attachment payload for chat (keeps Edge Function body under limits). */
+/** Maximum size of one chat attachment before base64 encoding. */
 export const MAX_CHAT_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 
 export function providerSupportsChatVideo(provider) {

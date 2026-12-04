@@ -5,6 +5,7 @@ export default function FigmaPlanDialog({
   plans,
   value,
   loading = false,
+  replacementReason,
   onChange,
   onCancel,
   onConfirm,
@@ -31,7 +32,7 @@ export default function FigmaPlanDialog({
     <dialog
       is="fig-dialog"
       ref={dialogRef}
-      title="Create shader in Figma"
+      title={replacementReason ? "Create a new shader in Figma" : "Create shader in Figma"}
       modal=""
       closedby="closerequest"
       position="center center"
@@ -40,6 +41,12 @@ export default function FigmaPlanDialog({
       onCancel={onCancel}
     >
       <fig-content>
+        {replacementReason && (
+          <p>
+            {replacementReason === "unavailable" && "The linked Figma shader may have been deleted or you may have lost access. "}
+            Creating a new shader will link this Shader Studio project to it.
+          </p>
+        )}
         <fig-field>
           <label>Plan</label>
           <fig-select

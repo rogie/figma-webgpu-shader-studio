@@ -68,17 +68,16 @@ test("effort follows the model, persists, and is sent in Plan and Agent requests
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const openAIStream = url.href === origin + "/api/chat/openai";
-    if (url.origin === origin && !openAIStream) return route.continue();
-    if (!openAIStream && url.pathname !== "/functions/v1/chat") return route.abort();
+    if (url.href === origin + "/api/identity") return route.fulfill({ json: { user: null, figmaConnected: false } });
+    if (url.origin === origin && url.pathname === "/api/studio") return route.fulfill({ json: [] });
+    const chatRoute = url.href === origin + "/api/chat";
+    if (url.origin === origin && !chatRoute) return route.continue();
+    if (!chatRoute) return route.abort();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const payload = request.postDataJSON();
-    expect(openAIStream).toBe(payload.provider === "openai" && !payload.action);
-    if (openAIStream) {
-      expect(request.headers()["x-user-api-key"]).toBe("test-key");
-      expect(request.headers()).not.toHaveProperty("authorization");
-      expect(request.headers()).not.toHaveProperty("apikey");
-    }
+    expect(request.headers()["x-user-api-key"]).toBe("test-key");
+    expect(request.headers()).not.toHaveProperty("authorization");
+    expect(request.headers()).not.toHaveProperty("apikey");
     if (payload.action === "list-models") {
       const ids = payload.provider === "grok"
         ? ["grok-4.6"]
@@ -262,7 +261,9 @@ test("old Cursor settings fall back to a configured provider and keep shader cha
       "preset:dither": [{ role: "assistant", content: "Existing shader discussion" }],
     }));
   });
-  await page.route("**/functions/v1/chat", async (route) => {
+  await page.route("**/api/identity", (route) => route.fulfill({ json: { user: null, figmaConnected: false } }));
+  await page.route("**/api/studio?*", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/chat", async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const { action, provider } = request.postDataJSON();

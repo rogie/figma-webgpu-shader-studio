@@ -2,7 +2,7 @@ import { parse } from "@babel/parser";
 import {
   FIGMA_SHADER_FRAME_FIELDS,
   FIGMA_SHADER_POINTER_FIELDS,
-} from "../../../supabase/functions/_shared/figmaShaderGuidance.mjs";
+} from "../../../payload-pilot/src/chat/figmaShaderGuidance.mjs";
 
 const FRAME_FIELDS = new Set(FIGMA_SHADER_FRAME_FIELDS);
 const POINTER_FIELDS = new Set(FIGMA_SHADER_POINTER_FIELDS);

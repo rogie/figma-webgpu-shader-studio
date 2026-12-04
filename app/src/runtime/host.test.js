@@ -1309,6 +1309,51 @@ test("composition presents increment presentedFrames once per preview frame", ()
   assert.equal(host.presentedFrames, 1);
 });
 
+test("composition reuses a static image pass until its texture or settings change", () => {
+  const host = makeHost();
+  const output = { width: 8, height: 8 };
+  const sourceTexture = { width: 8, height: 8 };
+  let fillTexture = { width: 8, height: 8 };
+  let imagePasses = 0;
+  let submissions = 0;
+  let effectFrames = 0;
+  let canvasTextures = 0;
+  host.context = { getCurrentTexture: () => { canvasTextures += 1; return output; } };
+  host.device = {
+    createCommandEncoder: () => ({ finish() {} }),
+    queue: { submit() { submissions += 1; } },
+  };
+  host._prepareSourceFill = (layer) => ({ layer, fillTexture, sourceTexture });
+  host._encodeSourceFill = () => { imagePasses += 1; };
+  const image = { role: "fill", enabled: true, source: {}, sourceType: "image", sourceUploaded: true };
+  host.compositionLayers = [image, {
+    role: "effect", enabled: true,
+    render(_device, frame) {
+      assert.equal(frame.input, fillTexture);
+      effectFrames += 1;
+    },
+  }];
+
+  for (let index = 0; index < 100; index += 1) host._present();
+  assert.equal(imagePasses, 1);
+  assert.equal(submissions, 1);
+  assert.equal(effectFrames, 100);
+  assert.equal(canvasTextures, 100);
+
+  image.sourceOpacity = 0.5;
+  host._present();
+  image.sourceScaleMode = "fit";
+  host._present();
+  fillTexture = { width: 16, height: 16 };
+  host._present();
+  host._present();
+  assert.equal(imagePasses, 4);
+  image.sourceType = "video";
+  host._present();
+  host._present();
+  assert.equal(imagePasses, 6);
+});
+
 test("composition composites enabled fills bottom-to-top before ordered effects", () => {
   const host = makeHost();
   const calls = [];
@@ -1558,6 +1603,41 @@ test("source fill dimensions seed an otherwise unsized composition", () => {
 
   assert.equal(host._syncOutputSizeForMode(), true);
   assert.deepEqual(outputSize, { width: 640, height: 360 });
+});
+
+test("live composition edits retain layer state and the frame clock until the document changes", async () => {
+  const host = makeHost();
+  host.context = { getCurrentTexture: () => ({ width: 8, height: 8 }) };
+  host.device = { pushErrorScope() {}, popErrorScope: async () => null };
+  host._syncOutputSizeForMode = () => false;
+  host._present = () => {};
+  let setups = 0;
+  let disposals = 0;
+  const effect = {
+    role: "effect",
+    setup(device, frame) {
+      setups++;
+      frame.state.buffer = { destroy() { disposals++; } };
+    },
+    render() {},
+  };
+  const first = { ...effect, id: "first" };
+  const second = { ...effect, id: "second", enabled: false };
+  const session = { sessionId: "composition-one" };
+  await host.setComposition([first, second], session);
+  const originalState = host.compositionLayers[0].state;
+  host.frame.frame = 75;
+  await host.setComposition([{ ...second, enabled: true }, { ...first, enabled: false }], session);
+  await host.setComposition([first], session);
+  assert.equal(host.compositionLayers[0].state, originalState);
+  assert.equal(host.frame.frame, 75);
+  assert.equal(setups, 2);
+  assert.equal(disposals, 1);
+  await host.setComposition([first], { sessionId: "composition-two" });
+  assert.notEqual(host.compositionLayers[0].state, originalState);
+  assert.equal(host.frame.frame, 0);
+  assert.equal(setups, 3);
+  assert.equal(disposals, 2);
 });
 
 test("composition teardown destroys GPU resources without closing app sources", () => {

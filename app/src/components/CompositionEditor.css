@@ -3,6 +3,16 @@
   flex-direction: column;
 }
 
+/* Keep the hover grip in the tab order so keyboard users can reveal it too. */
+.composition-effect-list > fig-property[leading="drag"] > [data-reorder-handle] {
+  visibility: visible;
+  opacity: 0;
+}
+
+.composition-effect-list > fig-property:is(:hover, :focus-within) > [data-reorder-handle] {
+  opacity: 1;
+}
+
 .properties-layer-row-label {
   display: block;
   flex: 1 1 auto;

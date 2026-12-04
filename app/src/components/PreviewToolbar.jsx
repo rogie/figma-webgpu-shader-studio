@@ -125,16 +125,31 @@ export default function PreviewToolbar({
   return (
     <div className="tools background--light">
       <div className="preview-tools-layout">
-        <div className="preview-tools-main">
-          {showPlayback && (
+        {showPlayback && (
+          <div className="preview-tools-main">
+            <PlayControls
+              running={running}
+              onTogglePlay={onTogglePlay}
+              onSeek={onSeek}
+              hostRef={hostRef}
+            />
+          </div>
+        )}
+        <fig-toolbelt
+          class="preview-tools-performance"
+          aria-label="Preview controls"
+          auto-select="false"
+        >
+          {!fatal && (
             <>
-              <PlayControls
-                running={running}
-                onTogglePlay={onTogglePlay}
-                onSeek={onSeek}
+              <PreviewFps
                 hostRef={hostRef}
+                previewZoom={previewZoom}
+                onPreviewZoomChange={onPreviewZoomChange}
+                showFps={showFps}
+                initialPixelRatioMode={initialPixelRatioMode}
               />
-              <fig-separator direction="vertical" />
+              <fig-separator direction="vertical" aria-hidden="true" />
             </>
           )}
           <PreviewSettings
@@ -143,21 +158,7 @@ export default function PreviewToolbar({
             showCanvasHandles={showCanvasHandles}
             onCanvasHandlesChange={onCanvasHandlesChange}
           />
-        </div>
-        {!fatal && (
-          <fig-toolbelt
-            class="preview-tools-performance"
-            aria-label="Preview zoom and performance"
-          >
-            <PreviewFps
-              hostRef={hostRef}
-              previewZoom={previewZoom}
-              onPreviewZoomChange={onPreviewZoomChange}
-              showFps={showFps}
-              initialPixelRatioMode={initialPixelRatioMode}
-            />
-          </fig-toolbelt>
-        )}
+        </fig-toolbelt>
       </div>
     </div>
   );

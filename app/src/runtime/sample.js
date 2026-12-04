@@ -6,6 +6,7 @@ export { defaultInputUrl, defaultVideoUrl, defaultVectorUrl };
 
 const VECTOR_RASTER_SIZE = 1024;
 const MAX_SVG_RASTER = 4096;
+let sampleImageRequest;
 
 /** Rasterize an SVG blob so WebGPU can use it as image input. */
 export async function rasterizeSvgBlob(blob, fallbackSize = VECTOR_RASTER_SIZE) {
@@ -126,12 +127,25 @@ export async function imageBitmapForInput(blob, maxDimension = 4096) {
 
 // Load the bundled photo so effect shaders have a useful photographic input
 // immediately. createImageBitmap preserves the source dimensions and alpha.
+function sampleImageBlob(priority = "auto") {
+  sampleImageRequest ??= fetch(defaultInputUrl, { priority }).then((response) => {
+    if (!response.ok) {
+      throw new Error(`Unable to load default preview image (${response.status})`);
+    }
+    return response.blob();
+  }).catch((error) => {
+    sampleImageRequest = undefined;
+    throw error;
+  });
+  return sampleImageRequest;
+}
+
+export function preloadSampleImage() {
+  void sampleImageBlob("low").catch(() => {});
+}
+
 export async function makeSampleBitmap() {
-  const response = await fetch(defaultInputUrl);
-  if (!response.ok) {
-    throw new Error(`Unable to load default preview image (${response.status})`);
-  }
-  return createImageBitmap(await response.blob());
+  return createImageBitmap(await sampleImageBlob());
 }
 
 export async function makeSampleVideoBlob() {

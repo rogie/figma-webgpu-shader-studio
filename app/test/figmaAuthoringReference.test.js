@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { createFigmaAuthoringReferenceLoader } from "../../supabase/functions/chat/figmaAuthoringReference.mjs";
+import { createFigmaAuthoringReferenceLoader } from "../../payload-pilot/src/chat/figmaAuthoringReference.mjs";
 
 const fixture = `# Shader source authoring
 

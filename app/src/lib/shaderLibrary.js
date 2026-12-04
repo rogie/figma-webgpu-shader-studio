@@ -1,5 +1,5 @@
 /**
- * Normalize temporary drafts and Supabase shaders for nav/home.
+ * Normalize temporary drafts and cloud shaders for nav/home.
  * Bundled file presets are intentionally not part of the user library.
  */
 

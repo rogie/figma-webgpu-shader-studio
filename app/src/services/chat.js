@@ -1,21 +1,41 @@
-import { isSupabaseConfigured } from "../lib/supabase.js";
 import {
   buildChatRequest,
   chatStreamCompletionEvent,
   createChatSseParser,
 } from "../lib/chatPayload.js";
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const OPENAI_STREAM_PATH = "/api/chat/openai";
+const CHAT_PATH = "/api/chat";
+const CHAT_PROVIDERS = new Set(["openai", "anthropic", "gemini", "grok"]);
 const RESPONSE_IDLE_TIMEOUT_MS = 60_000;
 const OPENAI_REASONING_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 export function chatStreamUrl(provider) {
-  // Static hosts without the Pages function use the existing Supabase backend.
-  if (provider === "openai" && import.meta.env.BASE_URL === "/" &&
-      import.meta.env.VITE_OPENAI_CHAT_TRANSPORT !== "supabase") return OPENAI_STREAM_PATH;
-  return isSupabaseConfigured ? `${supabaseUrl}/functions/v1/chat` : null;
+  return CHAT_PROVIDERS.has(provider) ? CHAT_PATH : null;
+}
+
+function requestChat(body, apiKey, signal) {
+  return fetch(CHAT_PATH, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-user-api-key": apiKey.trim() },
+    redirect: "error",
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+async function readChatError(response, fallback) {
+  let text;
+  try {
+    text = await response.text();
+    const payload = JSON.parse(text);
+    if (typeof payload?.error === "string") return payload.error;
+    if (payload?.error?.message) return String(payload.error.message);
+    if (payload?.message) return String(payload.message);
+  } catch {
+    if (text && response.headers.get("content-type")?.startsWith("text/plain")) return text;
+  }
+  return fallback;
 }
 
 export async function listAvailableProviderModels(
@@ -23,30 +43,12 @@ export async function listAvailableProviderModels(
   apiKey,
   { signal } = {}
 ) {
-  if (!isSupabaseConfigured || !apiKey?.trim()) return [];
+  if (!chatStreamUrl(provider) || !apiKey?.trim()) return [];
 
-  const response = await fetch(`${supabaseUrl}/functions/v1/chat`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      apikey: publishableKey,
-      Authorization: `Bearer ${publishableKey}`,
-      "x-user-api-key": apiKey.trim(),
-    },
-    body: JSON.stringify({ action: "list-models", provider }),
-    signal,
-  });
+  const response = await requestChat({ action: "list-models", provider }, apiKey, signal);
 
   if (!response.ok) {
-    let message = `${provider} model discovery failed (${response.status})`;
-    try {
-      const json = await response.json();
-      if (typeof json?.error === "string") message = json.error;
-      else if (json?.error?.message) message = String(json.error.message);
-    } catch {
-      // Keep the status-based message.
-    }
-    throw new Error(message);
+    throw new Error(await readChatError(response, `${provider} model discovery failed (${response.status})`));
   }
 
   const payload = await response.json();
@@ -54,7 +56,7 @@ export async function listAvailableProviderModels(
 }
 
 /**
- * Stream OpenAI chat through Pages and the other providers through Supabase.
+ * Stream the selected provider through the same-origin chat route.
  * Yields { type: "status"|"delta"|"done"|"error", phase?, text?, message? }.
  *
  * @param {object} options
@@ -87,11 +89,10 @@ export async function* streamChat({
   compileError,
   signal,
 }) {
-  const url = chatStreamUrl(provider);
-  if (!url) {
+  if (!chatStreamUrl(provider)) {
     yield {
       type: "error",
-      message: "Supabase is not configured. Set VITE_SUPABASE_URL and publishable key.",
+      message: "The selected chat provider is unavailable.",
     };
     return;
   }
@@ -103,16 +104,8 @@ export async function* streamChat({
     return;
   }
 
-  const usePages = url === OPENAI_STREAM_PATH;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(!usePages && { apikey: publishableKey, Authorization: `Bearer ${publishableKey}` }),
-      "x-user-api-key": apiKey.trim(),
-    },
-    ...(usePages && { redirect: "error" }),
-    body: JSON.stringify(buildChatRequest({
+  const response = await requestChat(
+    buildChatRequest({
       provider,
       model,
       messages,
@@ -124,26 +117,13 @@ export async function* streamChat({
       mode,
       reasoningEffort,
       compileError,
-    })),
+    }),
+    apiKey,
     signal,
-  });
+  );
 
   if (!response.ok) {
-    let message = `Chat request failed (${response.status})`;
-    try {
-      const json = await response.json();
-      if (typeof json?.error === "string") message = json.error;
-      else if (json?.error?.message) message = String(json.error.message);
-      else if (json?.message) message = String(json.message);
-      else if (json) message = JSON.stringify(json);
-    } catch {
-      try {
-        const text = await response.text();
-        if (text) message = text;
-      } catch {
-        // keep default
-      }
-    }
+    const message = await readChatError(response, `Chat request failed (${response.status})`);
     yield { type: "error", message };
     return;
   }
@@ -158,62 +138,66 @@ export async function* streamChat({
   const parser = createChatSseParser();
   let lastOutputAt = Date.now();
   let receivedOutput = false;
-  let awaitingOpenAIText = usePages;
+  let awaitingOpenAIText = provider === "openai";
   let sawDone = false;
   let sawError = false;
 
-  while (true) {
-    const idleMs = awaitingOpenAIText ? OPENAI_REASONING_IDLE_TIMEOUT_MS : RESPONSE_IDLE_TIMEOUT_MS;
-    const remainingOutputMs = idleMs - (Date.now() - lastOutputAt);
-    let result = { timedOut: true };
-    if (remainingOutputMs > 0) {
-      let timeoutId;
-      try {
-        result = await Promise.race([
-          reader.read(),
-          new Promise((resolve) => {
-            timeoutId = window.setTimeout(
-              () => resolve({ timedOut: true }),
-              remainingOutputMs
-            );
-          }),
-        ]);
-      } finally {
-        window.clearTimeout(timeoutId);
+  try {
+    while (true) {
+      const idleMs = awaitingOpenAIText ? OPENAI_REASONING_IDLE_TIMEOUT_MS : RESPONSE_IDLE_TIMEOUT_MS;
+      const remainingOutputMs = idleMs - (Date.now() - lastOutputAt);
+      let result = { timedOut: true };
+      if (remainingOutputMs > 0) {
+        let timeoutId;
+        try {
+          result = await Promise.race([
+            reader.read(),
+            new Promise((resolve) => {
+              timeoutId = setTimeout(
+                () => resolve({ timedOut: true }),
+                remainingOutputMs
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timeoutId);
+        }
       }
-    }
-    if (result.timedOut) {
-      await reader.cancel();
-      const idleSeconds = idleMs / 1000;
-      yield {
-        type: "error",
-        message: awaitingOpenAIText
-          ? "OpenAI spent 15 minutes thinking without returning text. Try again or choose a lower reasoning effort."
-          : receivedOutput
-          ? `The model stopped producing output for ${idleSeconds} seconds. The partial reply was preserved; try again.`
-          : `The model did not start responding within ${idleSeconds} seconds. Try again or choose a faster model.`,
-      };
-      return;
-    }
-    const { done, value } = result;
-    const events = done
-      ? parser.push(decoder.decode(), { flush: true })
-      : parser.push(decoder.decode(value, { stream: true }));
-    for (const event of events) {
-      if (event.type === "delta" && event.text) {
-        receivedOutput = true;
-        awaitingOpenAIText = false;
-        lastOutputAt = Date.now();
+      if (result.timedOut) {
+        const idleSeconds = idleMs / 1000;
+        yield {
+          type: "error",
+          message: awaitingOpenAIText
+            ? "OpenAI spent 15 minutes thinking without returning text. Try again or choose a lower reasoning effort."
+            : receivedOutput
+            ? `The model stopped producing output for ${idleSeconds} seconds. The partial reply was preserved; try again.`
+            : `The model did not start responding within ${idleSeconds} seconds. Try again or choose a faster model.`,
+        };
+        return;
       }
-      if (usePages && event.type === "status" && event.phase === "thinking" && !awaitingOpenAIText) {
-        awaitingOpenAIText = true;
-        lastOutputAt = Date.now();
+      const { done, value } = result;
+      const events = done
+        ? parser.push(decoder.decode(), { flush: true })
+        : parser.push(decoder.decode(value, { stream: true }));
+      for (const event of events) {
+        if (event.type === "delta" && event.text) {
+          receivedOutput = true;
+          awaitingOpenAIText = false;
+          lastOutputAt = Date.now();
+        }
+        if (provider === "openai" && event.type === "status" && event.phase === "thinking" && !awaitingOpenAIText) {
+          awaitingOpenAIText = true;
+          lastOutputAt = Date.now();
+        }
+        if (event.type === "done") sawDone = true;
+        if (event.type === "error") sawError = true;
+        yield event;
       }
-      if (event.type === "done") sawDone = true;
-      if (event.type === "error") sawError = true;
-      yield event;
+      if (done) break;
     }
-    if (done) break;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 
   const completion = chatStreamCompletionEvent({ sawDone, sawError });

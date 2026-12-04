@@ -3,6 +3,7 @@
 # Dependencies and generated output
 node_modules/
 dist/
+/app/public/isolated-renderer.html
 
 # Local environment files
 .env

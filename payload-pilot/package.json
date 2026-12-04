@@ -1,0 +1,36 @@
+{
+  "name": "shader-studio-payload-pilot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "payload generate:types && next build",
+    "start": "next start",
+    "smoke": "node smoke.mjs",
+    "test": "node --import tsx --test test/*.test.mjs test/*.test.ts scripts/migration/*.test.mjs",
+    "test:runtime": "node test/studio-runtime.mjs"
+  },
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "dependencies": {
+    "@payloadcms/db-mongodb": "4.0.0-canary.20261203",
+    "@payloadcms/figma": "1.0.0-beta.5",
+    "@payloadcms/next": "4.0.0-canary.20261203",
+    "@payloadcms/plugin-cloud-storage": "4.0.0-canary.20261203",
+    "@payloadcms/richtext-lexical": "4.0.0-canary.20261203",
+    "@payloadcms/translations": "4.0.0-canary.20261203",
+    "@payloadcms/ui": "4.0.0-canary.20261203",
+    "graphql": "^16.8.1",
+    "next": "16.5.0",
+    "payload": "4.0.0-canary.20261203",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.3",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "6.0.3",
+    "tsx": "4.23.15"
+  }
+}

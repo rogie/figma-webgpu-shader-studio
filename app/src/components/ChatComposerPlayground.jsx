@@ -11,7 +11,7 @@ import {
 import {
   openAIReasoningEfforts,
   resolveOpenAIReasoningEffort,
-} from "../../../supabase/functions/chat/openaiModels.mjs";
+} from "../../../payload-pilot/src/chat/openaiModels.mjs";
 import ChatComposer from "./ChatComposer.jsx";
 import "../chat.css";
 

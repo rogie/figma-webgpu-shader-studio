@@ -219,9 +219,7 @@ test("browser save decisions carry checkpoint and dependency state", async ({
       buildCompositionDependencySnapshots,
       dependencyLayerSourceOverrides,
     } = await import("/src/lib/compositionDependencies.js");
-    const { buildSaveShaderStateRpcArgs } = await import(
-      "/src/services/shaders.js"
-    );
+    const { commitShaderDocument } = await import("/src/services/shaders.js");
     const graph = {
       fills: [
         {
@@ -262,7 +260,30 @@ test("browser save decisions carry checkpoint and dependency state", async ({
       dependencySnapshots: pins,
     });
     const payload = buildShaderDocumentPayload(snapshot);
+    let commit;
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (_input, options) => {
+        commit = JSON.parse(options.body);
+        return new Response("{}", { headers: { "Content-Type": "application/json" } });
+      };
+      await commitShaderDocument({
+        shaderId: "composition-one",
+        expectedStateRevision: 4,
+        source: payload.source,
+        kind: payload.kind,
+        parameterValues: payload.parameter_values,
+        features: payload.features,
+        composition: payload.composition,
+        dependencySnapshots: payload.dependency_snapshots,
+        checkpointDependencySnapshots: payload.dependency_snapshots,
+        checkpointKind: "manual",
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
     return {
+      commit,
       blocked: getAutosaveDisposition({
         dirty: true,
         isOwner: true,
@@ -276,18 +297,6 @@ test("browser save decisions carry checkpoint and dependency state", async ({
         currentFingerprint: "new",
         savedFingerprint: "old",
       }),
-      rpc: buildSaveShaderStateRpcArgs({
-        shaderId: "composition-one",
-        expectedStateRevision: 4,
-        source: payload.source,
-        kind: payload.kind,
-        parameterValues: payload.parameter_values,
-        features: payload.features,
-        composition: payload.composition,
-        dependencySnapshots: payload.dependency_snapshots,
-        checkpointDependencySnapshots: payload.dependency_snapshots,
-        checkpointKind: "manual",
-      }),
       overrides: [...dependencyLayerSourceOverrides(graph, pins).entries()],
     };
   });
@@ -297,10 +306,10 @@ test("browser save decisions carry checkpoint and dependency state", async ({
     reason: "save-queue-busy",
   });
   expect(result.ready.disposition).toBe("save");
-  expect(result.rpc.p_checkpoint_kind).toBe("manual");
-  expect(result.rpc.p_composition.fills[0].id).toBe("base");
+  expect(result.commit.checkpoint).toBe("manual");
+  expect(result.commit.document.composition.fills[0].id).toBe("base");
   expect(
-    result.rpc.p_checkpoint_dependency_snapshots["cloud:fill-one"]
+    result.commit.checkpointDependencySnapshots["cloud:fill-one"]
       .state_revision,
   ).toBe(3);
   expect(result.overrides).toEqual([["base", "pinned source"]]);
@@ -314,57 +323,28 @@ test("two tabs surface a stale revision and block follow-up autosave", async ({
   const second = await context.newPage();
   await first.goto("/e2e/fixtures/persistence.html");
   await second.goto("/e2e/fixtures/persistence.html");
-  await first.evaluate(() => {
-    localStorage.setItem("e2e-shader-state-revision", "1");
+  let revision = 1;
+  await context.route("**/api/studio", async (route) => {
+    const { action, expected, metadata } = route.request().postDataJSON();
+    expect(action).toBe("update");
+    if (expected !== revision) {
+      await route.fulfill({ status: 409, json: { error: "shader_state_conflict", code: "40001" } });
+      return;
+    }
+    revision += 1;
+    await route.fulfill({ json: { ...metadata, state_revision: revision } });
   });
 
   const attemptUpdate = async (page, expectedStateRevision, source) =>
     page.evaluate(
       async ({ expectedRevision, nextSource }) => {
         const { updateShader } = await import("/src/services/shaders.js");
-        const client = {
-          from() {
-            return {
-              update(payload) {
-                let expected = null;
-                const query = {
-                  eq(column, value) {
-                    if (column === "state_revision") expected = Number(value);
-                    return query;
-                  },
-                  select() {
-                    return query;
-                  },
-                  async maybeSingle() {
-                    const current = Number(
-                      localStorage.getItem("e2e-shader-state-revision"),
-                    );
-                    if (expected != null && expected !== current) {
-                      return { data: null, error: null };
-                    }
-                    const revision = current + 1;
-                    localStorage.setItem(
-                      "e2e-shader-state-revision",
-                      String(revision),
-                    );
-                    return {
-                      data: { ...payload, state_revision: revision },
-                      error: null,
-                    };
-                  },
-                };
-                return query;
-              },
-            };
-          },
-        };
         try {
           const row = await updateShader(
             "shared-shader",
             { source: nextSource },
             {
               expectedStateRevision: expectedRevision,
-              client,
             },
           );
           return { ok: true, revision: row.state_revision };

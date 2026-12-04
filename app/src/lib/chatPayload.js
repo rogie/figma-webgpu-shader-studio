@@ -1,4 +1,4 @@
-import { resolveOpenAIReasoningEffort } from "../../../supabase/functions/chat/openaiModels.mjs";
+import { resolveOpenAIReasoningEffort } from "../../../payload-pilot/src/chat/openaiModels.mjs";
 
 /** Reattach extracted pastes so the model still sees the code. */
 export function userContentForApi(message) {

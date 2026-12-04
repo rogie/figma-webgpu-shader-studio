@@ -1,6 +1,9 @@
-import { OPENAI_CHAT_MODELS } from "../../../supabase/functions/chat/openaiModels.mjs";
+import { GROK_CHAT_MODELS } from "../../../payload-pilot/src/chat/grokModels.mjs";
+import { ANTHROPIC_CHAT_MODELS } from "../../../payload-pilot/src/chat/anthropicModels.mjs";
+import { GEMINI_CHAT_MODELS } from "../../../payload-pilot/src/chat/geminiModels.mjs";
+import { OPENAI_CHAT_MODELS } from "../../../payload-pilot/src/chat/openaiModels.mjs";
 
-/** Curated shortlist for other providers — keep in sync with supabase/functions/chat/models.ts. */
+/** Provider catalogs are shared with the chat route allowlist. */
 
 const openAIModels = OPENAI_CHAT_MODELS.map(({ id, label }) => ({ provider: "openai", id, label }));
 const openAIModelsRequiringDiscovery = new Set(
@@ -14,27 +17,15 @@ export const CHAT_MODEL_GROUPS = [
   },
   {
     label: "Anthropic",
-    models: [
-      { provider: "anthropic", id: "claude-fable-5", label: "Claude Fable 5" },
-      { provider: "anthropic", id: "claude-opus-5", label: "Claude Opus 5" },
-      { provider: "anthropic", id: "claude-sonnet-5", label: "Claude Sonnet 5" },
-    ],
+    models: ANTHROPIC_CHAT_MODELS.map(({ id, label }) => ({ provider: "anthropic", id, label })),
   },
   {
     label: "Gemini",
-    models: [
-      { provider: "gemini", id: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
-      { provider: "gemini", id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
-      { provider: "gemini", id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro" },
-    ],
+    models: GEMINI_CHAT_MODELS.map(({ id, label }) => ({ provider: "gemini", id, label })),
   },
   {
     label: "Grok",
-    models: [
-      { provider: "grok", id: "grok-4.6", label: "Grok 4.6" },
-      { provider: "grok", id: "grok-4.5", label: "Grok 4.5" },
-      { provider: "grok", id: "grok-4.3", label: "Grok 4.3" },
-    ],
+    models: GROK_CHAT_MODELS.map(({ id, label }) => ({ provider: "grok", id, label })),
   },
 ];
 
@@ -98,7 +89,7 @@ export function reconcileAvailableChatModel(
     (!availableModelsByProvider ||
       !Object.prototype.hasOwnProperty.call(availableModelsByProvider, provider));
   if (discoveryPending && currentModel?.id) return currentModel;
-  return models[0] || DEFAULT_CHAT_MODEL;
+  return models.find((model) => model.provider === provider) || models[0] || DEFAULT_CHAT_MODEL;
 }
 
 export function modelsForProvider(provider) {

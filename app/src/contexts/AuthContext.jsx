@@ -4,95 +4,70 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
-import { reclaimRegenerableStorage } from "../lib/authStorage.js";
-import { isSupabaseConfigured, supabase } from "../lib/supabase.js";
-import { beginFigmaOAuth } from "../services/figmaShaders.js";
+import { setFigmaConnected } from "../lib/figmaConnection.js";
+import { beginStudioOAuth, getStudioSession, signOutStudio } from "../services/identity.js";
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
-  const [loading, setLoading] = useState(isSupabaseConfigured);
+  const [loading, setLoading] = useState(true);
+  const [configuration, setConfiguration] = useState({ configured: false, providers: {}, mcpConfigured: false });
+  const sessionRefresh = useRef(null);
 
   useEffect(() => {
-    if (!supabase) return;
-
-    let active = true;
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (!active) return;
-      // Token refresh on tab focus must not replace the user object identity —
-      // several effects (library thumbnails, drafts) key off `user` and would
-      // refetch / remount as if the session were new.
-      setSession((previous) => {
-        if (
-          event === "TOKEN_REFRESHED" &&
-          previous?.user?.id &&
-          previous.user.id === nextSession?.user?.id
-        ) {
-          return { ...nextSession, user: previous.user };
-        }
-        return nextSession;
+    const refresh = () => {
+      sessionRefresh.current?.abort();
+      sessionRefresh.current = new AbortController();
+      const { signal } = sessionRefresh.current;
+      getStudioSession(signal).then((value) => {
+        if (signal.aborted) return;
+        setConfiguration({
+          configured: value.configured !== false,
+          providers: value.providers || { figma: value.configured !== false, github: value.configured !== false },
+          mcpConfigured: value.mcpConfigured !== false,
+        });
+        setSession((current) => {
+          if (!value.user) return null;
+          return JSON.stringify(current) === JSON.stringify(value) ? current : value;
+        });
+        setFigmaConnected(value.figmaConnected);
+      }).catch(() => {
+        if (!signal.aborted) setFigmaConnected(false);
+      }).finally(() => {
+        if (!signal.aborted) setLoading(false);
       });
-      setLoading(false);
-    });
-
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
     return () => {
-      active = false;
-      subscription.unsubscribe();
+      sessionRefresh.current?.abort();
+      window.removeEventListener("focus", refresh);
     };
   }, []);
 
-  const sendMagicLink = useCallback(async (email) => {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    const { error } = await supabase.auth.signInWithOtp({
-      email,
-      options: {
-        emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL}`,
-      },
-    });
-    if (error) throw error;
-  }, []);
-
-  const signInWithGitHub = useCallback(async () => {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    reclaimRegenerableStorage();
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "github",
-      options: {
-        redirectTo: `${window.location.origin}${import.meta.env.BASE_URL}`,
-      },
-    });
-    if (error) throw error;
-  }, []);
-
-  const signInWithFigma = useCallback(async () => {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    await beginFigmaOAuth({ intent: "signin" });
-  }, []);
+  const signInWithFigma = useCallback(() => beginStudioOAuth("figma"), []);
+  const signInWithGitHub = useCallback(() => beginStudioOAuth("github"), []);
 
   const signOut = useCallback(async () => {
-    if (!supabase) return;
-    const { error } = await supabase.auth.signOut();
-    if (error) throw error;
+    await signOutStudio();
+    sessionRefresh.current?.abort();
+    setFigmaConnected(false);
+    setSession(null);
   }, []);
 
-  const value = useMemo(
-    () => ({
-      session,
-      user: session?.user ?? null,
-      loading,
-      configured: isSupabaseConfigured,
-      sendMagicLink,
-      signInWithFigma,
-      signInWithGitHub,
-      signOut,
-    }),
-    [session, loading, sendMagicLink, signInWithFigma, signInWithGitHub, signOut]
-  );
+  const value = useMemo(() => ({
+    session,
+    user: session?.user ?? null,
+    loading,
+    ...configuration,
+    signInWithFigma,
+    signInWithGitHub,
+    signOut,
+  }), [session, loading, configuration, signInWithFigma, signInWithGitHub, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
