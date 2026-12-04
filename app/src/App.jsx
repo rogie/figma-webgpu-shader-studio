@@ -1396,6 +1396,7 @@ export default function App() {
     isInputApplyCurrent,
     clearObjectUrl,
   } = useShaderRuntime();
+  const hostInitializationRef = useRef(null);
   const [fillsLoading, setFillsLoading] = useState(false);
   const inputBusy = uploading || fillsLoading;
   const [sessionResourcesLoading, setSessionResourcesLoading] = useState(
@@ -4627,7 +4628,7 @@ export default function App() {
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
 
-    (async () => {
+    hostInitializationRef.current = (async () => {
       try {
         await host.init();
         if (cancelled) return;
@@ -4647,6 +4648,7 @@ export default function App() {
     })();
     return () => {
       cancelled = true;
+      hostInitializationRef.current = null;
       // Bumping the generation orphans any in-flight load, so clear the overlay
       // here rather than leaving it spinning for the next mount.
       inputApplyGenRef.current += 1;
@@ -7427,6 +7429,8 @@ export default function App() {
       const generation = ++inputApplyGenRef.current;
       setUploading(true);
       try {
+        // The drop target is visible before WebGPU finishes initializing.
+        if (!hostRef.current?.ready) await hostInitializationRef.current;
         const paint = await applyMediaBlob(file, mimeType, generation);
         if (!paint) return;
         setPendingMedia(file);

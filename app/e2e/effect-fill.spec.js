@@ -30,6 +30,16 @@ test("an effect fill can switch away from an edited gradient", async ({ page }) 
   await fillType.click();
   await page.getByRole("option", { name: "Solid", exact: true }).click();
   await picker.getByRole("button", { name: "Close fill picker" }).click();
+  await page.addInitScript(() => {
+    const requestAdapter = GPU.prototype.requestAdapter;
+    const startup = new Promise((resolve) => {
+      window.releasePreviewStartup = resolve;
+    });
+    GPU.prototype.requestAdapter = async function (...args) {
+      await startup;
+      return requestAdapter.apply(this, args);
+    };
+  });
   await page.reload();
   await fill.locator("fig-swatch").click();
   await expect(picker.getByRole("button", { name: "Fill type" })).toHaveText("Solid");
@@ -43,7 +53,10 @@ test("an effect fill can switch away from an edited gradient", async ({ page }) 
     data.items.add(new File([svg], "replacement.svg", { type: "image/svg+xml" }));
     return data;
   });
-  await page.locator("fig-preview.canvas-stage").dispatchEvent("drop", { dataTransfer: image });
+  const stage = page.locator("fig-preview.canvas-stage");
+  await expect(stage).toHaveAttribute("aria-busy", "true");
+  await stage.dispatchEvent("drop", { dataTransfer: image });
+  await page.evaluate(() => window.releasePreviewStartup());
   await expect(fill).toHaveAttribute("aria-label", "Image");
   await expect(page.getByText(/Cannot read properties of undefined.*stops/)).toHaveCount(0);
   expect(errors).toEqual([]);
