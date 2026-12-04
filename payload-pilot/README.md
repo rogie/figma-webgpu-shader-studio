@@ -93,6 +93,8 @@ npx payloadcms-figma deploy --yes --skip-build --adapter nextjs --output .next -
 
 The existing archive remains on `/imported/<id>` with its separate access codes. `STUDIO_LEGACY_EDITOR_ENABLED=true` is an optional compatibility setting for existing editor pilot records. New records use verified user accounts.
 
+For the permanent Figma Cloud deployment, work through the [production cutover runbook](./CUTOVER.md).
+
 ## Import existing library data
 
 Export only the authorized source owners and their media. Set `SHADER_STUDIO_SOURCE_DATABASE_SERVICE` to a private PostgreSQL connection service with read access to the source tables. Set `SHADER_STUDIO_SOURCE_STORAGE_URL` to the matching HTTPS storage origin and provide an authorized storage token through `SHADER_STUDIO_SOURCE_STORAGE_TOKEN`. The exporter runs in a read-only database transaction. It writes account aliases, documents, version checkpoints, plans, and content-addressed files to a private directory.
@@ -103,7 +105,7 @@ npx tsx scripts/migration/import-payload.ts <private-directory>
 node --env-file=.env --import tsx scripts/migration/import-payload.ts <private-directory> --apply
 ```
 
-The preflight checks the owner mapping, version IDs, dependencies, and media hashes. Apply imports to the linked staging project using the approved export. The importer preserves source IDs, profile handles, media paths, and complete version snapshots. Re-export mismatched or missing dependencies before importing. Keep the export and credentials outside Git.
+The preflight checks the owner mapping, version IDs, dependencies, and media hashes. The importer preserves source IDs, profile handles, media paths, and version snapshots. After applying it checks the stored records and media metadata. Use `--verify` for a read-only check of the linked target. Re-export mismatched or missing dependencies before importing. Keep the export and credentials outside Git.
 
 ## Review media cleanup
 

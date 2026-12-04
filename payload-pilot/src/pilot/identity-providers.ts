@@ -34,8 +34,33 @@ function providerUrl(value: string) {
   return candidate.href
 }
 
+function figmaEndpoints() {
+  const environment = process.env.STUDIO_FIGMA_ENVIRONMENT ?? 'staging'
+  if (environment === 'production') {
+    return {
+      signinAuthorize: 'https://www.figma.com/oauth',
+      signinToken: 'https://api.figma.com/v1/oauth/token',
+      mcpAuthorize: 'https://www.figma.com/oauth/mcp',
+      mcpToken: 'https://api.figma.com/v1/oauth/token',
+      mcp: 'https://mcp.figma.com/mcp',
+      api: 'https://api.figma.com/v1',
+    }
+  }
+  if (environment !== 'staging') {
+    throw new StudioOAuthError('The Figma environment is invalid.', 503, 'oauth_not_configured')
+  }
+  return {
+    signinAuthorize: process.env.FIGMA_SIGNIN_OAUTH_AUTHORIZE_URL || 'https://staging.figma.com/oauth',
+    signinToken: process.env.FIGMA_SIGNIN_OAUTH_TOKEN_URL || 'https://api.staging.figma.com/v1/oauth/token',
+    mcpAuthorize: process.env.FIGMA_OAUTH_AUTHORIZE_URL || 'https://staging.figma.com/oauth/mcp',
+    mcpToken: process.env.FIGMA_OAUTH_TOKEN_URL || 'https://api.staging.figma.com/v1/oauth/token',
+    mcp: process.env.FIGMA_MCP_URL || 'https://mcp.staging.figma.com/mcp',
+    api: process.env.FIGMA_REST_API_URL || 'https://api.staging.figma.com/v1',
+  }
+}
+
 export function studioMcpUrl() {
-  return providerUrl(process.env.FIGMA_MCP_URL || 'https://mcp.staging.figma.com/mcp')
+  return providerUrl(figmaEndpoints().mcp)
 }
 
 function setup(flow: OAuthFlow): ProviderConfiguration {
@@ -49,21 +74,23 @@ function setup(flow: OAuthFlow): ProviderConfiguration {
       scope: 'read:user user:email',
     }
   } else if (flow === 'figma-signin') {
+    const endpoints = figmaEndpoints()
     config = {
-      authorizeUrl: process.env.FIGMA_SIGNIN_OAUTH_AUTHORIZE_URL || 'https://staging.figma.com/oauth',
-      tokenUrl: process.env.FIGMA_SIGNIN_OAUTH_TOKEN_URL || 'https://api.staging.figma.com/v1/oauth/token',
+      authorizeUrl: endpoints.signinAuthorize,
+      tokenUrl: endpoints.signinToken,
       clientId: process.env.STUDIO_FIGMA_SIGNIN_OAUTH_CLIENT_ID || '',
       clientSecret: process.env.STUDIO_FIGMA_SIGNIN_OAUTH_CLIENT_SECRET || '',
       scope: 'current_user:read',
     }
   } else {
+    const endpoints = figmaEndpoints()
     config = {
-      authorizeUrl: process.env.FIGMA_OAUTH_AUTHORIZE_URL || 'https://staging.figma.com/oauth/mcp',
-      tokenUrl: process.env.FIGMA_OAUTH_TOKEN_URL || 'https://api.staging.figma.com/v1/oauth/token',
+      authorizeUrl: endpoints.mcpAuthorize,
+      tokenUrl: endpoints.mcpToken,
       clientId: process.env.STUDIO_FIGMA_OAUTH_CLIENT_ID || '',
       clientSecret: process.env.STUDIO_FIGMA_OAUTH_CLIENT_SECRET || '',
       scope: 'mcp:connect',
-      resource: studioMcpUrl(),
+      resource: providerUrl(endpoints.mcp),
     }
   }
   if (!config.clientId.trim() || !config.clientSecret.trim()) {
@@ -158,7 +185,7 @@ const noWorkEmail = () => new StudioOAuthError('Use an account with a verified @
 const noProfile = () => new StudioOAuthError('The OAuth provider did not return a valid user profile.', 502, 'oauth_profile_missing')
 
 export async function readFigmaIdentity(tokens: OAuthTokens, fetcher = fetch) {
-  const api = providerUrl(process.env.FIGMA_REST_API_URL || 'https://api.staging.figma.com/v1').replace(/\/$/, '')
+  const api = providerUrl(figmaEndpoints().api).replace(/\/$/, '')
   const response = await fetcher(`${api}/me`, {
     headers: { Authorization: `Bearer ${tokens.accessToken}`, Accept: 'application/json' },
     redirect: 'error',

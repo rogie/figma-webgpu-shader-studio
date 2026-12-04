@@ -6,7 +6,7 @@ import { verifiedStudioEmail } from '../src/pilot/identity-email.ts'
 import { isSameStudioOrigin, studioOrigin, studioReturnTo } from '../src/pilot/identity-origin.ts'
 import {
   exchangeStudioOAuthTokens, makeStudioAuthorizationUrl, readFigmaIdentity, readGithubIdentity,
-  studioOAuthCallback,
+  studioMcpUrl, studioOAuthCallback,
 } from '../src/pilot/identity-providers.ts'
 import { startFakeFigmaOAuth, fakeFigmaAccounts } from './fake-figma-oauth.mjs'
 
@@ -121,6 +121,38 @@ test('Figma sign-in uses PKCE and preserves the provider ID exactly', async () =
   } finally {
     await fake.close()
   }
+})
+
+test('production sign-in and shader-library credentials only reach production Figma', async () => {
+  await withEnv({
+    STUDIO_FIGMA_ENVIRONMENT: 'production',
+    STUDIO_FIGMA_SIGNIN_OAUTH_CLIENT_ID: 'signin-id',
+    STUDIO_FIGMA_SIGNIN_OAUTH_CLIENT_SECRET: 'signin-secret',
+    STUDIO_FIGMA_OAUTH_CLIENT_ID: 'mcp-id',
+    STUDIO_FIGMA_OAUTH_CLIENT_SECRET: 'mcp-secret',
+    FIGMA_MCP_URL: 'https://mcp.staging.figma.com/mcp',
+    FIGMA_SIGNIN_OAUTH_TOKEN_URL: 'https://api.staging.figma.com/v1/oauth/token',
+  }, async () => {
+    const callback = 'https://studio.example.com/figma/oauth/callback'
+    const signIn = makeStudioAuthorizationUrl('figma-signin', callback, 'state', 'verifier')
+    const connect = makeStudioAuthorizationUrl('figma-connect', callback, 'state', 'verifier')
+    assert.equal(signIn.origin + signIn.pathname, 'https://www.figma.com/oauth')
+    assert.equal(signIn.searchParams.get('scope'), 'current_user:read')
+    assert.equal(connect.origin + connect.pathname, 'https://www.figma.com/oauth/mcp')
+    assert.equal(connect.searchParams.get('resource'), 'https://mcp.figma.com/mcp')
+    assert.equal(studioMcpUrl(), 'https://mcp.figma.com/mcp')
+
+    for (const flow of ['figma-signin', 'figma-connect'] as const) {
+      await exchangeStudioOAuthTokens(flow, { code: 'fixture' }, (async (url: string) => {
+        assert.equal(url, 'https://api.figma.com/v1/oauth/token')
+        return Response.json({ access_token: 'fixture' })
+      }) as typeof fetch)
+    }
+    await assert.rejects(readFigmaIdentity({ accessToken: 'fixture' }, (async (url: string) => {
+      assert.equal(url, 'https://api.figma.com/v1/me')
+      return Response.json({ id: '100', email: 'fixture@figma.com', email_verified: false })
+    }) as typeof fetch), { code: 'oauth_email_not_allowed' })
+  })
 })
 
 test('the same-origin Figma proxy supports library, plan, and version-write contracts', async () => {

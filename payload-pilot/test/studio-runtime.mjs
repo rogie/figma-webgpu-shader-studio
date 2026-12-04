@@ -95,12 +95,12 @@ function runtimeEnvironment() {
   };
 }
 
-function runImporter(directory, apply) {
+function runImporter(directory, operation) {
   const runner = resolve(buildRoot, "node_modules/tsx/dist/cli.mjs");
   const importer = resolve(buildRoot, "scripts/migration/import-payload.ts");
   assert.ok(existsSync(runner) && existsSync(importer), "The migration fixture requires the source project and tsx used to build the standalone app.");
   return new Promise((done, failed) => {
-    const child = spawn(process.execPath, [runner, importer, directory, ...(apply ? ["--apply"] : [])], {
+    const child = spawn(process.execPath, [runner, importer, directory, ...(operation ? [operation] : [])], {
       cwd: buildRoot,
       env: { ...runtimeEnvironment(), FIGMA_INFRA_ENV: "staging", FIGMA_PROJECT_ID: randomUUID() },
       stdio: ["ignore", "pipe", "pipe"],
@@ -148,12 +148,13 @@ async function verifyMigration() {
       writeFile(join(directory, "files", digest), png),
     ]);
     const before = content.documentCount;
-    assert.match(await runImporter(directory, false), /Validated 1 items, 1 versions, and 1 assets/);
+    assert.match(await runImporter(directory), /Validated 1 owners, 1 profiles, 1 items, 1 versions, and 1 assets/);
     assert.equal(content.documentCount, before);
-    assert.match(await runImporter(directory, true), /Imported the authorized bundle/);
+    assert.match(await runImporter(directory, "--apply"), /Imported and verified/);
+    assert.match(await runImporter(directory, "--verify"), /Verified 1 owners/);
     const afterFirst = content.documentCount;
     assert.ok(afterFirst > before);
-    assert.match(await runImporter(directory, true), /Imported the authorized bundle/);
+    assert.match(await runImporter(directory, "--apply"), /Imported and verified/);
     assert.equal(content.documentCount, afterFirst);
     return { ownerId, id, checkpointId, path };
   } finally {

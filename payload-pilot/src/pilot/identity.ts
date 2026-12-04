@@ -71,8 +71,8 @@ function legacyAliases({ provider, subject, email, ownerId }: LegacyIdentity): L
   ]
 }
 
-/** Check all legacy aliases before writing any mappings in the target tenant. */
-export async function preflightStudioLegacyIdentities(identities: LegacyIdentity[]) {
+/** Check the target aliases for conflicts, or verify that every mapping was already imported. */
+export async function preflightStudioLegacyIdentities(identities: LegacyIdentity[], requireImported = false) {
   const pending = new Map<string, LegacyAlias>()
   for (const alias of identities.flatMap(legacyAliases)) {
     const key = aliasKey(alias.provider, alias.subject)
@@ -83,6 +83,7 @@ export async function preflightStudioLegacyIdentities(identities: LegacyIdentity
   for (const alias of pending.values()) {
     const current = await lookupAlias(alias.provider, alias.subject)
     if (current && current.ownerId !== alias.ownerId) throw new Error('Legacy identity points to another Shader Studio owner.')
+    if (requireImported && !current?.migrated) throw new Error('An imported identity mapping is missing.')
   }
 }
 
