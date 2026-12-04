@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
@@ -38,7 +38,9 @@ const policy = [
   "base-uri 'none'",
 ].join("; ");
 
-await writeFile(new URL("../public/isolated-renderer.html", import.meta.url), [
+const publicDir = new URL("../public/", import.meta.url);
+await mkdir(publicDir, { recursive: true });
+await writeFile(new URL("isolated-renderer.html", publicDir), [
   "<!doctype html>",
   '<html lang="en"><meta charset="utf-8">',
   `<meta http-equiv="Content-Security-Policy" content="${policy}">`,
