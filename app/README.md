@@ -124,6 +124,36 @@ single-segment links like `/dither` still load. Saved canvas-only embeds use
 private items and private composition dependencies require an authorized
 Shader Studio session.
 
+## Figma Cloud preview
+
+Shader Studio can deploy as a Vite static app; Payload CMS is not required.
+Build from `app/` using `FIGMA_EXTRACT_SCHEDULES=true npm run build:figma-cloud`.
+This uses the same Supabase database, Auth, Storage, and Edge Functions as the
+existing deployment. The two `VITE_SUPABASE_*` variables above must be available
+at build time.
+
+The Figma Cloud build routes OpenAI chat through the existing Supabase chat
+function because the static adapter does not deploy `functions/api/chat/openai.ts`.
+Long reasoning requests are subject to Supabase Edge Function runtime limits.
+The normal build continues to use the Cloudflare Pages streaming endpoint.
+
+After confirming `dist/index.html` exists, deploy the verified output with:
+
+```bash
+npx @payloadcms/figma@alpha deploy -y --skip-build --adapter vite --output dist
+```
+
+For an internal preview, target Figma staging by adding `--infra-env staging`
+to login and deployment commands; the internal launch guide says staging sites
+are gated by Okta. Verify access protection before sharing the URL.
+
+Add `https://shader-studio-preview.pung.site/` to the hosted Supabase Auth
+redirect list for GitHub sign-in and magic links. For Figma sign-in and MCP,
+register the exact preview callback on both OAuth clients as described below.
+The CLI's Vite adapter supplies an `/index.html` fallback. Smoke-test direct navigation
+to `/shader/<id>` and `/composer/<id>` after deployment. Browser drafts, sessions,
+and BYOK settings belong to each origin and do not transfer to the new hostname.
+
 ## How it works
 
 - **`src/runtime/loader.js`** — transpiles the module (TypeScript → JS via Sucrase), evaluates it as CommonJS with a `figma:shaders` shim that captures `defineProperties`, and **shadows the globals Figma forbids** (`console`, `fetch`, `Float64Array`, timers, DOM, `navigator`, …) so the preview catches code that would fail in Figma.
@@ -201,6 +231,7 @@ remote MCP server (`mcp.staging.figma.com`). Configure these exact callback URLs
 on the allowlisted staging OAuth client:
 
 - `https://shader-studio.pages.dev/figma/oauth/callback`
+- `https://shader-studio-preview.pung.site/figma/oauth/callback`
 - `http://localhost:5173/figma/oauth/callback`
 
 Store the MCP OAuth client's `FIGMA_OAUTH_CLIENT_ID` and
@@ -208,7 +239,11 @@ Store the MCP OAuth client's `FIGMA_OAUTH_CLIENT_ID` and
 sign-in, create a separate staging Figma OAuth app with the
 `current_user:read` scope and store its credentials as
 `FIGMA_SIGNIN_OAUTH_CLIENT_ID` and `FIGMA_SIGNIN_OAUTH_CLIENT_SECRET`. Register
-the same callback URLs above on both clients, then deploy the proxy:
+the same callback URLs above on both clients, then deploy the proxy. If the
+hosted function uses `FIGMA_OAUTH_REDIRECT_URIS`, append the preview callback to
+that comma-separated list because it overrides the defaults.
+
+Deploy the updated Edge Function with this command.
 
 ```bash
 supabase functions deploy figma-shaders

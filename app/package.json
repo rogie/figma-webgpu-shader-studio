@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:figma-cloud": "VITE_OPENAI_CHAT_TRANSPORT=supabase vite build",
     "budget": "node scripts/check-bundle-budget.mjs",
     "backfill:thumbnails": "node scripts/backfill-public-thumbnails.mjs",
     "test": "node --test",

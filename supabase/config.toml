@@ -6,6 +6,7 @@ site_url = "https://shader-studio.pages.dev/"
 additional_redirect_urls = [
   "http://localhost:5173/**",
   "https://shader-studio.pages.dev/**",
+  "https://shader-studio-preview.pung.site/",
   "https://rogie.github.io/figma-webgpu-shader-studio/**",
 ]
 

@@ -43,6 +43,7 @@ const FIGMA_REST_API =
 const FIGMA_SIGNIN_SCOPE = "current_user:read";
 const DEFAULT_REDIRECT_URIS = [
   "https://shader-studio.pages.dev/figma/oauth/callback",
+  "https://shader-studio-preview.pung.site/figma/oauth/callback",
   "http://localhost:5173/figma/oauth/callback",
 ];
 

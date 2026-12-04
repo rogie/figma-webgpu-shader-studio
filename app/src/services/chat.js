@@ -12,8 +12,9 @@ const RESPONSE_IDLE_TIMEOUT_MS = 60_000;
 const OPENAI_REASONING_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 export function chatStreamUrl(provider) {
-  // The optional GitHub Pages build is static and uses Supabase for all providers.
-  if (provider === "openai" && import.meta.env.BASE_URL === "/") return OPENAI_STREAM_PATH;
+  // Static hosts without the Pages function use the existing Supabase backend.
+  if (provider === "openai" && import.meta.env.BASE_URL === "/" &&
+      import.meta.env.VITE_OPENAI_CHAT_TRANSPORT !== "supabase") return OPENAI_STREAM_PATH;
   return isSupabaseConfigured ? `${supabaseUrl}/functions/v1/chat` : null;
 }
 
